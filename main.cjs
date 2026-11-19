@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -17,6 +17,82 @@ function createWindow() {
   });
   window.loadFile(path.join(__dirname, 'index.html'));
 }
+const { parseVideo } = require('./video');
+ipcMain.handle('video-preview', async (_event, value) => {
+  const video = parseVideo(value);
+  if (!video) throw new Error('Enter a supported YouTube or Vimeo URL.');
+  try {
+    let thumbnail;
+    if (video.provider === 'youtube') thumbnail = 'https://i.ytimg.com/vi/' + video.id + '/mqdefault.jpg';
+    else {
+      const response = await fetch('https://vimeo.com/api/oembed.json?url=' + encodeURIComponent(video.url), { signal: AbortSignal.timeout(10000) });
+      if (!response.ok) return video;
+      thumbnail = (await response.json()).thumbnail_url;
+      if (new URL(thumbnail).hostname !== 'i.vimeocdn.com') return video;
+    }
+    const response = await fetch(thumbnail, { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) return video;
+    const data = Buffer.from(await response.arrayBuffer());
+    if (data.length <= 150000) video.thumbnail = 'data:image/jpeg;base64,' + data.toString('base64');
+  } catch {}
+  return video;
+});
+ipcMain.handle('play-video', ({ sender }, value) => {
+  const video = parseVideo(value);
+  if (!video) throw new Error('Invalid video URL.');
+  const player = new BrowserWindow({
+    parent: BrowserWindow.fromWebContents(sender), width: 960, height: 620,
+    title: 'Branch3 · Video', backgroundColor: '#111111',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
+  });
+  player.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const embed = video.provider === 'youtube'
+    ? 'https://www.youtube-nocookie.com/embed/' + video.id + '?autoplay=1'
+    : 'https://player.vimeo.com/video/' + video.id + '?autoplay=1';
+  player.webContents.on('will-navigate', (event, target) => {
+    if (target !== embed) event.preventDefault();
+  });
+  player.loadURL(embed, { httpReferrer: 'https://branch3.app/' });
+});
+
+ipcMain.handle('fetch-image', async (_event, value) => {
+  let url = new URL(value);
+  const { lookup } = require('node:dns/promises');
+  const { isIP } = require('node:net');
+  for (let redirect = 0; redirect < 5; redirect++) {
+    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Unsupported image URL.');
+    const addresses = await lookup(url.hostname, { all: true });
+    if (!addresses.length || addresses.some(({ address }) => {
+      if (isIP(address) === 6) return true;
+      const [a,b] = address.split('.').map(Number);
+      return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+    })) throw new Error('Image URL must be publicly accessible.');
+    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+    if ([301,302,303,307,308].includes(response.status)) {
+      url = new URL(response.headers.get('location'), url);
+      continue;
+    }
+    const type = response.headers.get('content-type')?.split(';')[0];
+    if (!response.ok || !['image/png','image/jpeg','image/webp','image/gif','image/bmp'].includes(type)) {
+      throw new Error('The image link did not return an image file.');
+    }
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of response.body) {
+      length += chunk.length;
+      if (length > 10000000) throw new Error('The source image exceeds 10 MB.');
+      chunks.push(chunk);
+    }
+    return { bytes: Buffer.concat(chunks), type };
+  }
+  throw new Error('Too many image redirects.');
+});
+ipcMain.handle('open-source', async (_event, value) => {
+  const url = new URL(value);
+  if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid source URL.');
+  await shell.openExternal(url.href);
+});
 const openedFiles = new WeakMap();
 const recentFile = () => path.join(app.getPath('userData'), 'last-map.json');
 
@@ -64,6 +140,7 @@ function registerPreferences(name) {
 }
 registerPreferences('keyboard');
 registerPreferences('appearance');
+registerPreferences('general');
 
 const { generateTree } = require('./ai.cjs');
 const aiKeyFile = () => path.join(app.getPath('userData'), 'ai-key');
@@ -88,10 +165,10 @@ ipcMain.handle('save-ai-key', async (_event, key) => {
   await writeAtomically(aiKeyFile(), safeStorage.encryptString(key));
   return true;
 });
-ipcMain.handle('generate-tree', async (_event, topic, available) => {
+ipcMain.handle('generate-tree', async (_event, topic, available, context, mode) => {
   const key = await readAIKey();
   if (!key) throw new Error('Set the AI key from the Settings panel first.');
-  return generateTree(key, topic, available);
+  return generateTree(key, topic, available, context, mode);
 });
 
 ipcMain.handle('restore-map', async () => {

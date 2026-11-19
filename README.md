@@ -37,8 +37,11 @@ npm start
 | Show root and children | 2 |
 | Show root, children, and grandchildren | 3 |
 | Cancel reattachment or connector selection | Esc |
+| Move backward / forward among siblings | &lt; / &gt; |
+| Splice a node, promoting its children | S |
 | Delete a branch | Delete or Backspace |
 | Find nodes | Cmd/Ctrl + F, then Enter or Shift + Enter to cycle |
+| Center selected node at 100% | F |
 | Fit the map | 0 |
 | Toggle freehand drawing | D |
 | Undo / redo | Cmd/Ctrl + Z / Cmd/Ctrl + Shift + Z |
@@ -63,7 +66,7 @@ Press **D** to draw on the canvas. Use the drawing panel to set the color and th
 
 The three child creation shortcuts open one form on their corresponding tab. To convert an existing node, press **E**, choose another tab, and apply the change. The name and branch relationships are preserved. Rich-text content and symbol choices remain saved when another tab is active. Switch back to show them again.
 
-## AI Generator
+## AI Assistant
 
 Add your OpenAI API key under **Settings → AI**. Open **Add child**, choose **AI Generator**, enter a topic, and click **Apply**. You can also press **E** on an existing node and choose **AI Generator** to edit the saved topic. The first time, it defaults to the node’s name. Applying from Edit or regenerating replaces the existing descendants after the new tree is ready. Branch sends the topic to OpenAI and pauses editing while it waits. The generated tree is inserted beneath the selected node, with up to five levels and at most 60 new nodes per request, subject to the map's 500-node limit. Undo removes the whole generated tree in one step.
 
@@ -116,3 +119,23 @@ The numbers below identify development iterations in chronological order. The pa
 | 33. Find by color | Added colon-prefixed color searches such as `:amber` and `:sage` to highlight visible nodes with that color tag. |
 | 34. Level shortcuts | Added 1, 2, and 3 to collapse the map to the corresponding visible depth, with undo and configurable shortcuts. |
 | 35. Color search fix | Included automatic branch colors in color searches, so `:sage` also finds automatically sage-colored nodes. |
+| 36. AI subtree editing | Send the current subtree with instructions to add, edit, move, or remove nodes, preserving retained node IDs, properties, and connections. |
+| 37. AI color operations | Included a compact Branch format reference and explicit and automatic node colors in AI context, with validated color updates and color-based deletion. |
+| 38. AI modes | Added radio controls for fresh topic generation and subtree editing. Only node editor mode sends the existing tree. |
+| 39. AI Assistant | Renamed the AI tab and made successful topic generation update the selected node’s name to the applied topic. |
+| 40. Video nodes | Added YouTube and Vimeo links, saved thumbnail previews, and a larger embedded playback window. |
+| 41. Paste to create child | Paste in the workspace to open a prefilled child form for video URLs, images, multiline or long text, and short text. |
+| 42. Zoom shortcuts | Added Z followed by 10–100 to set a zoom percentage, and Cmd/Ctrl plus or minus to zoom in or out. |
+| 43. Redo and About | Added visible Undo and Redo controls, plus an About box with the tree logo and author credit. |
+| 44. AI web search | Enabled the Responses web_search tool in both AI modes and added saved, clickable source references to generated nodes. |
+| 45. AI media nodes | Convert fetched video links to Video nodes and fetched image files to compressed, embedded Image nodes. |
+| 46. AI source link handling | Normalize source URLs and Markdown links, resolve citation markers, and discard malformed citations so they do not block valid generated trees. |
+| 47. Splice | Added S to remove a node and promote its children to its parent, preserving sibling order and supporting undo and redo. |
+| 48. Focus | Added F to smoothly center the selected node at 100% zoom, with reduced-motion support. |
+| 49. Smooth zoom and autosave | Animate zoom controls and save changes after each map action once a local file is assigned, including undo and redo. |
+| 50. Optional autosave | Added a persistent Autosave switch under Settings → General, enabled by default. |
+| 51. Animated layout changes | Smooth node movement and fades when creating, deleting, collapsing, expanding, and undoing map changes, with reduced-motion support. |
+| 52. Sibling ordering | Added < and > to move the selected node backward or forward among siblings, with animation, autosave, undo, and redo. |
+| 53. Connected node highlighting | Highlight directly connected nodes and their dotted connectors whenever a node is selected with mouse or keyboard. |
+| 54. Stronger connection highlighting | Added a purple fill and glow for connected nodes and thicker connector lines, including selection via media controls. |
+| 55. Subtle connection styling | Restored the original purple outline and connector emphasis after confirming the highlighting works. |

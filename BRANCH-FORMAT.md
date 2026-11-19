@@ -77,6 +77,7 @@ A `.branch` file is a UTF-8 JSON document containing one mind map. The current f
 | `tag` | No | Node color tag. IDs are `default`, `green`, `amber`, `blue`, `rose`, `violet`, `teal`, or `gray`. Omit for automatic branch coloring. |
 | `font` | No | Font family ID. Options are `default`, `arial`, `georgia`, `verdana`, `times`, or `courier`. |
 | `fontSize` | No | Integer from 12 to 32 pixels. Defaults to 14. |
+| `aiMode` | No | Last applied AI mode, `generator` or `editor`. |
 | `aiTopic` | No | Last successfully applied AI Generator topic for the node, up to 500 UTF-16 code units. |
 | `collapsed` | No | Boolean. When true, the node stays visible and its descendants are hidden. |
 

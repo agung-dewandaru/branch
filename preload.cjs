@@ -1,8 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('branch', {
+  fetchImage: (url) => ipcRenderer.invoke('fetch-image', url),
+  openSource: (url) => ipcRenderer.invoke('open-source', url),
+  videoPreview: (url) => ipcRenderer.invoke('video-preview', url),
+  playVideo: (url) => ipcRenderer.invoke('play-video', url),
   hasAIKey: () => ipcRenderer.invoke('has-ai-key'),
   saveAIKey: (key) => ipcRenderer.invoke('save-ai-key', key),
-  generateTree: (topic, available) => ipcRenderer.invoke('generate-tree', topic, available),
+  generateTree: (topic, available, context, mode) => ipcRenderer.invoke('generate-tree', topic, available, context, mode),
+  loadGeneral: () => ipcRenderer.invoke('load-general-preferences'),
+  saveGeneral: (preferences) => ipcRenderer.invoke('save-general-preferences', preferences),
   loadAppearance: () => ipcRenderer.invoke('load-appearance-preferences'),
   saveAppearance: (preferences) => ipcRenderer.invoke('save-appearance-preferences', preferences),
   loadKeyboard: () => ipcRenderer.invoke('load-keyboard-preferences'),

@@ -1,8 +1,11 @@
 const shortcutNames = {
   child: 'Add child', sibling: 'Add sibling', rich: 'Add rich text', symbol: 'Add symbol node', edit: 'Edit node',
+  focus: 'Focus selected node',
+  zoomTo: 'Zoom to percentage', zoomIn: 'Zoom in', zoomOut: 'Zoom out',
   level1: 'Show root level', level2: 'Show through children', level3: 'Show through grandchildren',
   doodle: 'Doodle', collapse: 'Collapse or expand', connect: 'Connect nodes', attach: 'Reattach',
-  delete: 'Delete branch', fit: 'Fit to view', find: 'Find nodes', undo: 'Undo',
+  siblingBack: 'Move before sibling', siblingForward: 'Move after sibling',
+  splice: 'Splice node', delete: 'Delete branch', fit: 'Fit to view', find: 'Find nodes', undo: 'Undo',
   redo: 'Redo', save: 'Save map', saveAs: 'Save as', open: 'Open map', new: 'New map'
 };
 const settings = $('settings');
@@ -41,7 +44,7 @@ function refreshRecording() {
     button.setAttribute('aria-label', shortcutNames[action] + ': ' + button.textContent);
   }
 }
-const settingsTabs = ['keyboard', 'appearance', 'ai-settings'];
+const settingsTabs = ['general', 'keyboard', 'appearance', 'ai-settings'];
 function selectSettingsTab(tab) {
   for (const name of settingsTabs) {
     $(name + '-tab').setAttribute('aria-selected', name === tab);
@@ -104,7 +107,7 @@ for (const [action, name] of Object.entries(shortcutNames)) {
   $('shortcut-list').append(row);
 }
 $('open-settings').onclick = async () => {
-  await Promise.all([keyboardReady, appearanceReady]);
+  await Promise.all([keyboardReady, appearanceReady, generalReady]);
   if (settings.open) return;
   draft = { ...preferences };
   $('ai-key').value = '';
@@ -222,3 +225,33 @@ $('save-ai-key').onclick = () => {
   $('ai-key-status').textContent = 'Enter your OpenAI API key first.';
 };
 $('remove-ai-key').onclick = () => changeAIKey('');
+
+const autosaveSwitch = $('autosave-enabled');
+const generalReady = (async () => {
+  try {
+    const preferences = await window.branch.loadGeneral();
+    autosaveEnabled = preferences?.autosave !== false;
+    autosaveSwitch.checked = autosaveEnabled;
+    if (autosaveEnabled && dirty()) scheduleAutosave();
+  } catch {
+    autosaveSwitch.checked = autosaveEnabled;
+    status('Could not load autosave preferences.');
+  }
+})();
+autosaveSwitch.onchange = async () => {
+  const enabled = autosaveSwitch.checked;
+  autosaveSwitch.disabled = true;
+  $('autosave-message').textContent = '';
+  try {
+    await window.branch.saveGeneral({ autosave: enabled });
+    autosaveEnabled = enabled;
+    clearTimeout(autosaveTimer);
+    if (enabled) scheduleAutosave();
+    $('autosave-message').textContent = 'Preference saved.';
+  } catch {
+    autosaveSwitch.checked = autosaveEnabled;
+    $('autosave-message').textContent = 'Could not save this preference.';
+  } finally {
+    autosaveSwitch.disabled = false;
+  }
+};

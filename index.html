@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'">
-<title>Branch3</title><link rel="stylesheet" href="style.css"><script src="keymap.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script></head>
+<title>Branch3</title><link rel="stylesheet" href="style.css"><script src="keymap.js" defer></script><script src="video.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script></head>
 <body>
 <header><div class="brand"><img class="brand-icon" src="tree.svg" alt=""> Branch3</div><div id="document" title="Current map"></div>
-<nav aria-label="File actions"><button id="open-settings">Settings</button><button id="new">New</button><button id="open">Open</button><button id="save">Save</button><button id="save-as">Save As…</button><button id="pdf" class="dark">Export PDF ↗</button></nav></header>
+<nav aria-label="File actions"><button id="open-about">About</button><button id="open-settings">Settings</button><button id="new">New</button><button id="open">Open</button><button id="save">Save</button><button id="save-as">Save As…</button><button id="pdf" class="dark">Export PDF ↗</button></nav></header>
 <main>
 <aside><h2>Map tools</h2>
 <button data-action="child">Add child <kbd>Cmd/Ctrl+Enter</kbd></button>
@@ -16,6 +16,9 @@
 <button data-action="collapse">Collapse / expand <kbd>.</kbd></button>
 <button data-action="connect" id="connect">Connect nodes <kbd>C</kbd></button>
 <button data-action="attach" id="attach">Reattach <kbd>R</kbd></button>
+<button data-action="siblingBack">Move backward <kbd>&lt;</kbd></button>
+<button data-action="siblingForward">Move forward <kbd>&gt;</kbd></button>
+<button data-action="splice">Splice node <kbd>S</kbd></button>
 <button data-action="delete">Delete branch <kbd>Delete</kbd></button>
 <div class="divider"></div><h2>Node properties</h2>
 <div class="properties">
@@ -25,9 +28,11 @@
 <button id="smaller" aria-label="Decrease font size">−</button><output id="font-size"></output><button id="larger" aria-label="Increase font size">+</button>
 </div>
 </div>
+<div class="divider"></div><button id="undo-action">Undo <kbd id="undo-button-key"></kbd></button><button id="redo-action">Redo <kbd id="redo-button-key"></kbd></button>
 <div class="divider"></div><h2>Layout</h2>
 <select id="layout" aria-label="Map layout"><option value="balanced">Balanced</option><option value="right">Left to right</option><option value="down">Top to bottom</option></select>
 <button id="relayout">Apply layout</button>
+<button data-action="focus">Focus selected <kbd>F</kbd></button>
 <button id="fit">Fit to view <kbd id="fit-key">0</kbd></button>
 <div class="divider"></div><h2>Keyboard</h2>
 <p><kbd>↑ ↓ ← →</kbd> Select nodes</p><p><kbd>Shift</kbd> + arrows to move</p><p><kbd id="undo-key"></kbd> Undo</p><p><kbd id="find-key"></kbd> Find nodes</p>
@@ -49,15 +54,24 @@
 <button type="button" role="tab" id="simple-node-tab" aria-controls="simple-fields">Simple</button>
 <button type="button" role="tab" id="rich-node-tab" aria-controls="rich-fields">Rich Text</button>
 <button type="button" role="tab" id="symbol-node-tab" aria-controls="symbol-fields">Symbol</button>
+<button type="button" role="tab" id="video-node-tab" aria-controls="video-fields">Video</button>
 <button type="button" role="tab" id="image-node-tab" aria-controls="image-fields">Image</button>
-<button type="button" role="tab" id="ai-node-tab" aria-controls="ai-fields"><span aria-hidden="true">❄︎</span> AI Generator</button>
+<button type="button" role="tab" id="ai-node-tab" aria-controls="ai-fields"><span aria-hidden="true">❄︎</span> AI Assistant</button>
 </div>
 <div id="node-name-field"><label for="label">Name</label><input id="label" maxlength="120" required></div>
 <section id="ai-fields" role="tabpanel" aria-labelledby="ai-node-tab" hidden>
-<label for="ai-topic">Topic</label><input id="ai-topic" maxlength="500" placeholder="Enter a topic">
-<p>Generates child nodes beneath the selected node, up to five levels deep. Only the topic is sent to OpenAI.</p>
-<p id="ai-replace-note" hidden>Applying replaces all existing children and their descendants. You can undo the replacement.</p>
+<fieldset id="ai-mode-options"><legend>AI mode</legend>
+<label><input type="radio" name="ai-mode" value="generator" checked> AI topic generator</label>
+<label><input type="radio" name="ai-mode" value="editor"> AI node editor</label>
+</fieldset>
+<label id="ai-topic-label" for="ai-topic">Topic</label><input id="ai-topic" maxlength="500" placeholder="Enter a topic">
+<p id="ai-mode-description"></p>
+<p id="ai-replace-note">Applying replaces the subtree with the returned result. You can undo the entire change.</p>
 <p id="ai-note" role="status"></p>
+</section>
+<section id="video-fields" role="tabpanel" aria-labelledby="video-node-tab" hidden>
+<label for="video-url">YouTube or Vimeo URL</label><input id="video-url" type="url" placeholder="https://www.youtube.com/watch?v=…">
+<p id="video-message" role="status"></p>
 </section>
 <section id="image-fields" role="tabpanel" aria-labelledby="image-node-tab" hidden>
 <label id="image-drop" for="image-file" tabindex="0">Drop an image here, paste with ⌘/Ctrl + V, or choose a file
@@ -94,10 +108,16 @@
 <dialog id="settings" aria-labelledby="settings-title">
 <h2 id="settings-title">Settings</h2>
 <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+<button type="button" role="tab" id="general-tab" aria-controls="general-panel">General</button>
 <button type="button" role="tab" id="keyboard-tab" aria-controls="keyboard-panel">Keyboard Preferences</button>
 <button type="button" role="tab" id="appearance-tab" aria-controls="appearance-panel">Appearance</button>
 <button type="button" role="tab" id="ai-settings-tab" aria-controls="ai-settings-panel">AI</button>
 </div>
+<section id="general-panel" role="tabpanel" aria-labelledby="general-tab" hidden>
+<label class="appearance-option" for="autosave-enabled"><span>Autosave after each action</span><input type="checkbox" id="autosave-enabled" role="switch"></label>
+<p>Automatically save changes after the map has been saved to a local file.</p>
+<p id="autosave-message" role="status"></p>
+</section>
 <section id="keyboard-panel" role="tabpanel" aria-labelledby="keyboard-tab">
 <p>Choose an action, then press the shortcut you want to use.</p>
 <div id="shortcut-list"></div>
@@ -118,5 +138,17 @@
 <button id="close-settings">Cancel</button>
 <button id="save-settings" class="dark">Save settings</button>
 </div>
+</dialog>
+<dialog id="zoom-dialog" aria-labelledby="zoom-title">
+<h2 id="zoom-title">Zoom</h2>
+<label for="zoom-percent">Enter a percentage from 10 to 100</label>
+<input id="zoom-percent" inputmode="numeric" autocomplete="off" maxlength="3" aria-describedby="zoom-help">
+<p id="zoom-help">Pause to apply, or press Enter. Esc cancels.</p>
+</dialog>
+<dialog id="about" aria-labelledby="about-title">
+<img src="tree.svg" alt="Branch3 tree logo" class="about-logo">
+<h2 id="about-title">Branch3</h2>
+<p>Branch3 is a keyboard oriented-minimalist mindmapping application for personal productivity, made with Care and Love from STEI ITB Bandung (C) 2026 Agung Dewandaru</p>
+<form method="dialog"><button class="dark">Close</button></form>
 </dialog>
 </body></html>

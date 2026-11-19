@@ -9,6 +9,9 @@ function updateShortcutLabels() {
   for (const button of document.querySelectorAll('[data-action]')) {
     button.querySelector('kbd').textContent = shortcutLabel(button.dataset.action);
   }
+  for (const action of ['undo', 'redo']) {
+    $(action + '-button-key').textContent = shortcutLabel(action);
+  }
   for (const action of ['undo', 'find', 'fit']) {
     $(action + '-key').textContent = shortcutLabel(action);
   }
@@ -220,12 +223,44 @@ function descendants(id) {
   }
   return result;
 }
+let autosaveEnabled = true;
+let autosaveTimer;
+let autosaveInFlight = Promise.resolve();
+let documentVersion = 0;
+function scheduleAutosave() {
+  clearTimeout(autosaveTimer);
+  if (!autosaveEnabled || !file) return;
+  autosaveTimer = setTimeout(runAutosave, 250);
+}
+async function runAutosave() {
+  if (!autosaveEnabled || !file || !dirty()) return;
+  if (busy) return scheduleAutosave();
+  const target = file;
+  const version = documentVersion;
+  const snapshot = JSON.stringify(map);
+  const content = JSON.stringify({ version: 1, ...map }, null, 2);
+  autosaveInFlight = autosaveInFlight.catch(() => {}).then(async () => {
+    if (!autosaveEnabled || target !== file || version !== documentVersion) return;
+    try {
+      await window.branch.save(content, target, false);
+      if (target === file && version === documentVersion) {
+        clean = snapshot;
+        $('document').textContent = map.nodes[0].label + (dirty() ? ' •' : '');
+        if (!dirty()) status('Autosaved.');
+      }
+    } catch {
+      status('Autosave failed. Your changes are still in memory. Use Save to retry.');
+    }
+  });
+  await autosaveInFlight;
+}
 function commit(change) {
   undo.push({ map: structuredClone(map), selected });
   if (undo.length > 100) undo.shift();
   redo = [];
   change();
   render();
+  scheduleAutosave();
 }
 function restore(from, to) {
   if (!from.length) return;
@@ -235,9 +270,10 @@ function restore(from, to) {
   connectorSource = null;
   render();
   reveal();
+  scheduleAutosave();
 }
 
-const nodeTypes = ['simple', 'rich', 'symbol', 'image'];
+const nodeTypes = ['simple', 'rich', 'symbol', 'image', 'video'];
 function nodeType(item) {
   return item.type ?? (item.rich !== undefined ? 'rich' : item.symbol !== undefined ? 'symbol' : 'simple');
 }
@@ -256,7 +292,26 @@ function nodeElement(item, color) {
   element.style.setProperty('--border', border);
   element.style.setProperty('--node-font', fonts[item.font ?? 'default'][1]);
   element.style.setProperty('--node-size', (item.fontSize ?? 14) + 'px');
-  if (type === 'image') {
+  if (type === 'video') {
+    element.classList.add('video-node');
+    const preview = document.createElement('button');
+    preview.className = 'video-play';
+    preview.type = 'button';
+    preview.dataset.videoUrl = item.video.url;
+    preview.setAttribute('aria-label', 'Play ' + item.label);
+    if (item.video.thumbnail) {
+      const image = document.createElement('img');
+      image.src = item.video.thumbnail;
+      image.alt = '';
+      preview.append(image);
+    }
+    const play = document.createElement('span');
+    play.textContent = '▶';
+    preview.append(play);
+    const label = document.createElement('span');
+    label.textContent = item.label;
+    element.append(preview, label);
+  } else if (type === 'image') {
     element.classList.add('image-node');
     const picture = document.createElement('img');
     picture.src = item.image.data;
@@ -288,6 +343,20 @@ function nodeElement(item, color) {
     body.innerHTML = item.rich ?? '';
     element.append(title, body);
   }
+  if (item.sources?.length) {
+    const sources = document.createElement('span');
+    sources.className = 'node-sources';
+    item.sources.forEach((url, index) => {
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'source-link';
+      link.dataset.sourceUrl = url;
+      link.textContent = '[' + (index + 1) + ']';
+      link.title = url;
+      sources.append(link);
+    });
+    element.append(sources);
+  }
   const childCount = item.collapsed ? children(item.id).length : 0;
   if (childCount) {
     const dots = document.createElement('span');
@@ -307,7 +376,7 @@ function geometry() {
   for (const item of visible) visible.push(...visibleChildren(item));
   const elements = visible.map((item) => {
     const element = nodeElement(item, 0);
-    const w = nodeType(item) === 'image' ? 226 : nodeType(item) === 'rich' ? 260 : item.parent === null ? 180 : 156;
+    const w = nodeType(item) === 'video' ? 290 : nodeType(item) === 'image' ? 226 : nodeType(item) === 'rich' ? 260 : item.parent === null ? 180 : 156;
     element.classList.add('node-measure');
     element.style.width = w + 'px';
     return { item, element, w };
@@ -383,7 +452,60 @@ function sizeDiagram() {
     top: (spaceHeight - height * scale) / 2 + 'px', transform: 'scale(' + scale + ')' });
   $('zoom').textContent = Math.round(scale * 100) + '%';
 }
+let layoutAnimationVersion = 0;
+const layoutGhosts = new Set();
+function captureLayout() {
+  const nodes = new Map();
+  for (const element of $('diagram').querySelectorAll('[data-node]')) {
+    nodes.set(element.dataset.node, { element: element.cloneNode(true), bounds: element.getBoundingClientRect() });
+  }
+  return nodes;
+}
+function animateLayout(previous) {
+  const version = ++layoutAnimationVersion;
+  for (const ghost of layoutGhosts) ghost.remove();
+  layoutGhosts.clear();
+  if (!previous.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  requestAnimationFrame(() => {
+    if (version !== layoutAnimationVersion) return;
+    const duration = 280;
+    const timing = { duration, easing: 'cubic-bezier(.22,.7,.25,1)' };
+    const live = new Map(Array.from($('diagram').querySelectorAll('[data-node]'),
+      element => [element.dataset.node, element]));
+    for (const [id, element] of live) {
+      const bounds = element.getBoundingClientRect();
+      const before = previous.get(id)?.bounds;
+      if (before) {
+        element.animate([
+          { transformOrigin: 'top left', transform: 'translate(' + (before.left - bounds.left) / scale + 'px,' +
+            (before.top - bounds.top) / scale + 'px) scale(' + before.width / bounds.width + ',' + before.height / bounds.height + ')' },
+          { transformOrigin: 'top left', transform: 'none' }
+        ], timing);
+      } else {
+        element.animate([{ opacity: 0, transform: 'scale(.65)' }, { opacity: 1, transform: 'scale(1)' }], timing);
+      }
+    }
+    for (const [id, { element, bounds }] of previous) {
+      if (live.has(id)) continue;
+      element.removeAttribute('data-node');
+      element.classList.add('layout-ghost');
+      element.style.cssText += ';position:fixed;left:' + bounds.left + 'px;top:' + bounds.top +
+        'px;width:' + bounds.width + 'px;height:' + bounds.height + 'px;pointer-events:none;z-index:3;';
+      element.tabIndex = -1;
+      element.setAttribute('aria-hidden', 'true');
+      document.body.append(element);
+      layoutGhosts.add(element);
+      const animation = element.animate([{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.65)' }], timing);
+      animation.onfinish = () => { element.remove(); layoutGhosts.delete(element); };
+    }
+    $('edges').animate([{ opacity: .25 }, { opacity: 1 }], timing);
+  });
+}
 function render() {
+  const previousLayout = captureLayout();
+  cancelFocusAnimation();
+  $('undo-action').disabled = !undo.length;
+  $('redo-action').disabled = !redo.length;
   positions = geometry();
   if (pending && !positions.has(pending)) pending = null;
   if (connectorSource && !positions.has(connectorSource)) connectorSource = null;
@@ -437,6 +559,8 @@ function render() {
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`);
     path.setAttribute('class', 'connector');
+    path.dataset.source = source;
+    path.dataset.destination = destination;
     edges.append(path);
     if (caption) {
       const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
@@ -459,6 +583,7 @@ function render() {
   $('layout').value = map.layout;
   updateSearch();
   sizeDiagram();
+  animateLayout(previousLayout);
 }
 function updateProperties() {
   const item = current();
@@ -500,11 +625,20 @@ $('font').onchange = () => setProperty('font', $('font').value);
 $('smaller').onclick = () => setProperty('fontSize', Math.max(minFont, (current().fontSize ?? 14) - 2));
 $('larger').onclick = () => setProperty('fontSize', Math.min(maxFont, (current().fontSize ?? 14) + 2));
 function highlight() {
+  const connected = new Set();
+  for (const [source, destination] of map.connectors ?? []) {
+    if (source === selected) connected.add(destination);
+    if (destination === selected) connected.add(source);
+  }
+  for (const path of $('edges').querySelectorAll('.connector')) {
+    path.classList.toggle('active-connector', path.dataset.source === selected || path.dataset.destination === selected);
+  }
   updateProperties();
   $('connect').setAttribute('aria-pressed', connectorSource !== null);
   for (const button of $('diagram').querySelectorAll('.node')) {
     const id = button.dataset.node;
     button.classList.toggle('selected', id === selected);
+    button.classList.toggle('connected', connected.has(id));
     button.classList.toggle('pending', id === pending || id === connectorSource);
     button.classList.toggle('match', matches.includes(id));
     button.tabIndex = id === selected ? 0 : -1;
@@ -551,7 +685,41 @@ function findNext(step) {
   const index = matchIndex < 0 ? (step > 0 ? 0 : matches.length - 1) : (matchIndex + step + matches.length) % matches.length;
   select(matches[index], false);
 }
+let focusFrame;
+function cancelFocusAnimation() {
+  if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+  focusFrame = undefined;
+}
+function focusNode() {
+  cancelFocusAnimation();
+  zoomTarget = undefined;
+  const point = positions.get(selected);
+  if (!point) return;
+  const viewport = $('viewport');
+  const startScale = scale;
+  const startLeft = viewport.scrollLeft;
+  const startTop = viewport.scrollTop;
+  const start = performance.now();
+  const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 350;
+  const element = $('diagram').querySelector('[data-node="' + CSS.escape(selected) + '"]');
+  element?.focus({ preventScroll: true });
+  function step(now) {
+    const progress = duration ? Math.min(1, (now - start) / duration) : 1;
+    const eased = 1 - Math.pow(1 - progress, 3);
+    scale = startScale + (1 - startScale) * eased;
+    sizeDiagram();
+    viewport.scrollTo(startLeft + (point.x - startLeft) * eased,
+      startTop + (point.y - startTop) * eased);
+    if (progress < 1) focusFrame = requestAnimationFrame(step);
+    else {
+      focusFrame = undefined;
+      status('Focused at 100%.');
+    }
+  }
+  focusFrame = requestAnimationFrame(step);
+}
 function fit() {
+  cancelFocusAnimation();
   scale = Math.min(1.2, Math.max(0.01, Math.min(($('viewport').clientWidth - 38) / width, ($('viewport').clientHeight - 112) / height)));
   sizeDiagram();
   $('viewport').scrollTo(width * scale / 2, height * scale / 2);
@@ -565,10 +733,7 @@ function showImageDraft() {
   if (imageDraft) $('image-preview').src = imageDraft.data;
   else $('image-preview').removeAttribute('src');
 }
-async function prepareImage(file) {
-  const request = ++imageRequest;
-  imageLoading = true;
-  $('image-message').textContent = 'Preparing image…';
+async function compressNodeImage(file) {
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);
@@ -589,10 +754,20 @@ async function prepareImage(file) {
       reader.onerror = () => reject(Error('Could not read this image.'));
       reader.readAsDataURL(blob);
     });
+    return { data, width: canvas.width, height: canvas.height };
+  } finally { bitmap?.close(); }
+}
+async function prepareImage(file) {
+  const request = ++imageRequest;
+  imageLoading = true;
+  $('image-message').textContent = 'Preparing image…';
+  let bitmap;
+  try {
+    const image = await compressNodeImage(file);
     if (request !== imageRequest) return;
-    imageDraft = { data, width: canvas.width, height: canvas.height };
+    imageDraft = image;
     showImageDraft();
-    $('image-message').textContent = canvas.width + ' × ' + canvas.height + ' pixels · ' + (blob.size / 1000).toFixed(1) + ' KB';
+    $('image-message').textContent = image.width + ' × ' + image.height + ' pixels';
   } catch {
     if (request === imageRequest) $('image-message').textContent = 'Could not load this image. Choose a PNG, JPEG, WebP, GIF, or BMP file.';
   } finally {
@@ -632,6 +807,7 @@ function validImage(image) {
 }
 const editorTypes = [...nodeTypes, 'ai'];
 let editorType = 'simple';
+let videoPreparing = false;
 let aiConfigured = false;
 let generating = false;
 function updateAIControls() {
@@ -645,9 +821,25 @@ window.branch.hasAIKey().then((available) => {
   updateAIControls();
 }).catch(() => updateAIControls());
 
+function selectedAIMode() {
+  return $('ai-mode-options').querySelector('input:checked').value;
+}
+function updateAIMode() {
+  const editing = selectedAIMode() === 'editor';
+  $('ai-topic-label').textContent = editing ? 'Edit instructions' : 'Topic';
+  $('ai-mode-description').textContent = editing
+    ? 'Edit the current tree. Instructions, subtree text, symbols, and colors are sent to OpenAI.'
+    : 'Generate a fresh tree from the topic. Only the topic is sent to OpenAI. All existing descendants are replaced.';
+}
+$('ai-mode-options').onchange = updateAIMode;
 async function generateChildren(parent, dialog, replaceChildren) {
   const topic = $('ai-topic').value.trim();
+  const mode = selectedAIMode();
   if (!topic || generating) return;
+  if (mode === 'generator' && topic.length > 120) {
+    $('ai-note').textContent = 'Use a topic of 120 characters or fewer for the node name.';
+    return;
+  }
   generating = true;
   const form = dialog.querySelector('form');
   form.inert = true;
@@ -656,36 +848,80 @@ async function generateChildren(parent, dialog, replaceChildren) {
   $('ai-progress').tabIndex = -1;
   $('ai-progress').focus();
   try {
-    const removed = replaceChildren ? descendants(parent.id) : new Set();
+    const removed = descendants(parent.id);
     removed.delete(parent.id);
-    const branches = await window.branch.generateTree(topic, 500 - map.nodes.length + removed.size);
-    const generated = branches.map((branch) => {
-      const item = node(crypto.randomUUID(), parent.id, branch.label);
+    const previous = new Map(map.nodes.filter(({ id }) => removed.has(id)).map(item => [item.id, item]));
+    const automaticColors = ['green', 'amber', 'violet', 'rose'];
+    const topBranches = children(map.nodes[0].id);
+    function displayedColor(item) {
+      if (item.tag && item.tag !== 'default') return item.tag;
+      if (item.parent === null) return 'default';
+      let branch = item;
+      while (branch.parent !== map.nodes[0].id) {
+        branch = map.nodes.find(({ id }) => id === branch.parent);
+      }
+      return automaticColors[topBranches.indexOf(branch) % automaticColors.length];
+    }
+    const serialize = (item) => ({
+      id: item.id, label: item.label, type: nodeType(item),
+      tag: item.tag ?? 'default', displayedColor: displayedColor(item),
+      body: item.rich ?? null, symbol: item.symbol ?? null, mediaUrl: item.video?.url ?? null,
+      children: children(item.id).map(serialize)
+    });
+    const context = { root: { id: parent.id, label: parent.label }, nodes: children(parent.id).map(serialize), count: removed.size };
+    const branches = await window.branch.generateTree(topic, 500 - map.nodes.length + removed.size, mode === 'editor' ? context : undefined, mode);
+    const generated = [];
+    for (const branch of branches) {
+      const original = previous.get(branch.id);
+      const item = original ? structuredClone(original) : node(crypto.randomUUID(), parent.id, branch.label);
+      item.label = branch.label;
+      item.parent = parent.id;
       item.type = branch.type;
-      if (branch.type === 'rich') {
+      if (branch.sources?.length) item.sources = branch.sources;
+      else delete item.sources;
+      if (branch.tag === 'default') delete item.tag;
+      else if (branch.tag != null) item.tag = branch.tag;
+      if (branch.type === 'rich' && branch.body !== null) {
         const body = document.createElement('div');
         body.textContent = branch.body;
         item.rich = body.innerHTML.replace(/\r?\n/g, '<br>');
       }
-      if (branch.type === 'symbol') {
+      if (branch.type === 'rich' && item.rich === undefined) item.rich = '';
+      if (branch.type === 'symbol' && (branch.symbol !== null || !item.symbol)) {
         item.symbol = typeof branch.symbol === 'string' && Object.hasOwn(symbols, branch.symbol) ? branch.symbol : 'star';
       }
-      return item;
-    });
+      const videoUrl = branch.mediaUrl && parseVideo(branch.mediaUrl);
+      if (videoUrl) {
+        item.type = 'video';
+        item.video = await window.branch.videoPreview(videoUrl.url);
+      } else if (branch.type === 'video' && branch.mediaUrl) {
+        throw new Error('The AI returned an unsupported video link.');
+      } else if (branch.type === 'image' && branch.mediaUrl) {
+        const remote = await window.branch.fetchImage(branch.mediaUrl);
+        item.image = await compressNodeImage(new Blob([remote.bytes], { type: remote.type }));
+        item.type = 'image';
+      }
+      generated.push(item);
+    }
     branches.forEach((branch, i) => {
       if (branch.parent !== null) generated[i].parent = generated[branch.parent].id;
     });
     commit(() => {
+      if (mode === 'generator') parent.label = topic;
       parent.aiTopic = topic;
+      parent.aiMode = mode;
       delete parent.collapsed;
       pending = null;
       connectorSource = null;
-      removeNodes(removed);
+      const retained = new Set(generated.map(({ id }) => id));
+      const deleted = new Set([...removed].filter(id => !retained.has(id)));
+      removeNodes(deleted);
+      map.nodes = map.nodes.filter(({ id }) => !removed.has(id));
       map.nodes.push(...generated);
     });
     dialog.close();
     reveal();
-    status('Generated ' + generated.length + ' nodes. ' + shortcutLabel('undo') + ' to undo.');
+    status('Updated subtree with ' + generated.length + ' nodes. ' + shortcutLabel('undo') + ' to undo.');
   } catch (error) {
     $('ai-note').textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
   } finally {
@@ -733,16 +969,20 @@ function edit(kind) {
   const editing = kind === 'edit';
   imageRequest++;
   imageLoading = false;
+  $('video-url').value = editing ? existing.video?.url ?? '' : '';
+  $('video-message').textContent = '';
   imageDraft = editing ? existing.image : undefined;
   $('image-file').value = '';
   $('image-message').textContent = '';
   showImageDraft();
   $('ai-node-tab').hidden = kind === 'sibling';
   const replaceChildren = editing || existing.aiTopic !== undefined;
+  $('ai-mode-options').querySelector('[value="' + (existing.aiMode ?? 'generator') + '"]').checked = true;
+  updateAIMode();
   $('ai-topic').value = existing.aiTopic ?? (editing ? existing.label : '');
   $('ai-replace-note').hidden = !replaceChildren || !children(existing.id).length;
   $('ai-note').textContent = '';
-  dialog.oncancel = (event) => { if (generating) event.preventDefault(); };
+  dialog.oncancel = (event) => { if (generating || videoPreparing) event.preventDefault(); };
   const initialType = editing
     ? nodeType(existing)
     : nodeTypes.includes(kind) ? kind : 'simple';
@@ -758,9 +998,9 @@ function edit(kind) {
   $('rich-error').textContent = '';
   $('label').value = kind === 'edit' ? existing.label : '';
   dialog.onclose = () => { if (!dialog.open) reveal(); };
-  dialog.querySelector('form').onsubmit = (event) => {
+  dialog.querySelector('form').onsubmit = async (event) => {
     event.preventDefault();
-    if (generating) return;
+    if (generating || videoPreparing) return;
     if (editorType === 'ai') {
       if (aiConfigured) generateChildren(existing, dialog, replaceChildren);
       return;
@@ -783,15 +1023,32 @@ function edit(kind) {
     const symbolColor = $('symbol-color').value;
     const bodyChanged = body !== (editing ? existing.rich ?? '' : '');
     const symbolChanged = symbol !== choice || symbolColor !== ((editing && existing.symbolColor) || 'default');
+    let video = editing ? existing.video : undefined;
+    if (editorType === 'video') {
+      const parsed = parseVideo($('video-url').value.trim());
+      if (!parsed) {
+        $('video-message').textContent = 'Enter a valid YouTube or Vimeo video URL.';
+        return;
+      }
+      if (video?.url !== parsed.url) {
+        videoPreparing = true;
+        dialog.querySelector('form').inert = true;
+        $('video-message').textContent = 'Loading preview…';
+        try { video = await window.branch.videoPreview(parsed.url); }
+        catch { $('video-message').textContent = 'Could not load this video.'; return; }
+        finally { videoPreparing = false; dialog.querySelector('form').inert = false; }
+      }
+    }
     const applyFields = (item) => {
       item.label = label;
       item.type = editorType;
       if (imageDraft) item.image = imageDraft;
+      if (video) item.video = video;
       if (editorType === 'rich' || bodyChanged) item.rich = body;
       if (editorType === 'symbol' || symbolChanged) Object.assign(item, { symbol, symbolColor });
     };
     dialog.close();
-    if (!editing || label !== existing.label || editorType !== initialType || bodyChanged || symbolChanged || imageDraft !== existing.image) {
+    if (!editing || label !== existing.label || editorType !== initialType || bodyChanged || symbolChanged || imageDraft !== existing.image || video !== existing.video) {
       commit(() => {
         if (editing) {
           applyFields(existing);
@@ -814,6 +1071,40 @@ function edit(kind) {
   $('label').select();
 }
 $('cancel-edit').onclick = () => $('editor').close();
+document.addEventListener('paste', (event) => {
+  if (document.querySelector('dialog[open]') || busy || generating || doodling ||
+      event.target.closest('input, textarea, [contenteditable]')) return;
+  const clipboard = event.clipboardData;
+  if (!clipboard) return;
+  const picture = Array.from(clipboard.items).find((item) =>
+    item.kind === 'file' && item.type.startsWith('image/')
+  )?.getAsFile();
+  const text = clipboard.getData('text/plain').trim();
+  const video = text ? parseVideo(text) : null;
+  if (!picture && !text) return;
+  event.preventDefault();
+  const kind = picture ? 'image' : video ? 'video' : text.length > 120 || text.includes('\n') ? 'rich' : 'child';
+  edit(kind);
+  if (!$('editor').open) return;
+  if (picture) {
+    $('label').value = picture.name && !/^image\./i.test(picture.name)
+      ? picture.name.replace(/\.[^.]+$/, '').slice(0, 120) : 'Pasted image';
+    prepareImage(picture);
+  } else if (video) {
+    $('label').value = video.provider === 'youtube' ? 'YouTube video' : 'Vimeo video';
+    $('video-url').value = video.url;
+  } else {
+    $('label').value = text.split(/\r?\n/)[0].slice(0, 120);
+    if (kind === 'rich') {
+      const content = document.createElement('div');
+      content.textContent = text;
+      $('rich-body').innerHTML = content.innerHTML.replace(/\r?\n/g, '<br>');
+      if ($('rich-body').innerHTML.length > richLimit) {
+        $('rich-error').textContent = 'This text exceeds the note limit. Shorten it before applying.';
+      }
+    }
+  }
+});
 const richBody = $('rich-body');
 richBody.addEventListener('paste', (event) => {
   event.preventDefault();
@@ -903,6 +1194,23 @@ function collapseToLevel(level) {
   status('Showing ' + level + (level === 1 ? ' level.' : ' levels.'));
 }
 function act(action) {
+  if (action === 'siblingBack' || action === 'siblingForward') {
+    const item = current();
+    if (item.parent === null) return status('The root has no siblings.');
+    const siblings = children(item.parent);
+    const index = siblings.findIndex(({ id }) => id === selected);
+    const next = index + (action === 'siblingForward' ? 1 : -1);
+    if (next < 0 || next >= siblings.length) return status('Node is already at the end of its sibling order.');
+    commit(() => {
+      const from = map.nodes.findIndex(({ id }) => id === item.id);
+      const to = map.nodes.findIndex(({ id }) => id === siblings[next].id);
+      [map.nodes[from], map.nodes[to]] = [map.nodes[to], map.nodes[from]];
+    });
+    reveal();
+    status('Sibling order updated.');
+    return;
+  }
+  if (action === 'focus') return focusNode();
   if (['level1', 'level2', 'level3'].includes(action)) return collapseToLevel(Number(action.at(-1)));
   if (action === 'doodle') return toggleDoodle(!doodling);
   if (action === 'collapse') {
@@ -925,6 +1233,26 @@ function act(action) {
     return;
   }
   if (['child', 'sibling', 'edit', 'rich', 'symbol'].includes(action)) return edit(action);
+  if (action === 'splice') {
+    const item = current();
+    if (item.parent === null) return status('Select a node below the root to splice.');
+    const promoted = children(item.id);
+    commit(() => {
+      const promotedIds = new Set(promoted.map(({ id }) => id));
+      for (const child of promoted) child.parent = item.parent;
+      // Insert children at the removed node's place among its siblings.
+      map.nodes = map.nodes.flatMap((node) =>
+        node.id === item.id ? promoted.concat(node) : promotedIds.has(node.id) ? [] : [node]
+      );
+      selected = item.parent;
+      removeNodes(new Set([item.id]));
+      pending = null;
+      connectorSource = null;
+    });
+    status('Node spliced. ' + shortcutLabel('undo') + ' to undo.');
+    reveal();
+    return;
+  }
   if (action === 'delete') {
     if (current().parent === null) return status('The central node stays in the map.');
     const removed = descendants(selected);
@@ -985,14 +1313,22 @@ function navigate(key, move) {
 }
 function parse(content) {
   const data = JSON.parse(content);
+  const validVideo = (video) => video && typeof video.url === 'string' && Boolean(parseVideo(video.url)) &&
+    (video.thumbnail === undefined || (typeof video.thumbnail === 'string' && video.thumbnail.length <= 200023 &&
+      /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(video.thumbnail)));
   const validNode = (item) => item && typeof item.id === 'string' && item.id.length > 0 && item.id.length <= 120 &&
     typeof item.label === 'string' && item.label.trim() && item.label.length <= 120 &&
     [item.dx, item.dy].every((offset) => Number.isFinite(offset) && Math.abs(offset) <= 10000) &&
+    (item.aiMode === undefined || ['generator', 'editor'].includes(item.aiMode)) &&
     (item.aiTopic === undefined || (typeof item.aiTopic === 'string' && item.aiTopic.trim() && item.aiTopic.length <= 500)) &&
     (item.collapsed === undefined || typeof item.collapsed === 'boolean') &&
     (item.tag === undefined || Object.hasOwn(tags, item.tag)) &&
     (item.font === undefined || Object.hasOwn(fonts, item.font)) &&
     (item.fontSize === undefined || (Number.isInteger(item.fontSize) && item.fontSize >= minFont && item.fontSize <= maxFont)) &&
+    (item.sources === undefined || (Array.isArray(item.sources) && item.sources.length <= 10 &&
+      item.sources.every(url => typeof url === 'string' && url.length <= 2000 && /^https?:\/\//.test(url)))) &&
+    (item.video === undefined || validVideo(item.video)) &&
+    (nodeType(item) !== 'video' || item.video !== undefined) &&
     (item.image === undefined || validImage(item.image)) &&
     (nodeType(item) !== 'image' || item.image !== undefined) &&
     (item.type === undefined || nodeTypes.includes(item.type)) &&
@@ -1004,8 +1340,8 @@ function parse(content) {
       !data.nodes.length || data.nodes.length > 500 || !data.nodes.every(validNode) || data.nodes[0].parent !== null) {
     throw new Error('This file is not a supported Branch map.');
   }
-  const nodes = data.nodes.map(({ id, parent, label, dx, dy, tag, font, fontSize, rich, collapsed, symbol, symbolColor, type, aiTopic, image }) => ({
-    id, parent, label, dx, dy, tag, font, fontSize, type, aiTopic, image, symbol, symbolColor, collapsed: collapsed || undefined, rich: rich === undefined ? undefined : sanitizeRich(rich)
+  const nodes = data.nodes.map(({ id, parent, label, dx, dy, tag, font, fontSize, rich, collapsed, symbol, symbolColor, type, aiTopic, aiMode, image, video, sources }) => ({
+    id, parent, label, dx, dy, tag, font, fontSize, type, aiTopic, aiMode, image, video, sources, symbol, symbolColor, collapsed: collapsed || undefined, rich: rich === undefined ? undefined : sanitizeRich(rich)
   }));
   if (nodes.some(({ rich }) => rich?.length > richLimit)) throw new Error('A rich-text node exceeds the size limit.');
   const byId = new Map(nodes.map((item) => [item.id, item]));
@@ -1051,6 +1387,8 @@ function discardOkay() {
   return !dirty() || window.confirm('Discard unsaved changes to this map?');
 }
 function replace(next, nextFile) {
+  documentVersion++;
+  clearTimeout(autosaveTimer);
   toggleDoodle(false);
   map = next;
   file = nextFile;
@@ -1079,6 +1417,7 @@ function showSaveToast() {
 async function fileAction(action) {
   if (busy) return;
   busy = true;
+  await autosaveInFlight;
   try {
     if (action === 'new' && discardOkay()) {
       replace({ layout: 'balanced', nodes: [node('root', null, 'Untitled map')] }, null);
@@ -1109,6 +1448,7 @@ async function fileAction(action) {
     status(error.message);
   } finally {
     busy = false;
+    if (dirty()) scheduleAutosave();
   }
 }
 for (const action of ['new', 'open', 'save', 'save-as', 'pdf']) $(action).onclick = () => fileAction(action);
@@ -1117,6 +1457,18 @@ document.querySelectorAll('[data-action]').forEach((button) => {
 });
 $('diagram').onclick = (event) => {
   if (doodling) return;
+  const source = event.target.closest('[data-source-url]');
+  if (source) {
+    select(source.closest('[data-node]').dataset.node);
+    window.branch.openSource(source.dataset.sourceUrl).catch(() => status('Could not open source.'));
+    return;
+  }
+  const play = event.target.closest('[data-video-url]');
+  if (play) {
+    select(play.closest('[data-node]').dataset.node);
+    window.branch.playVideo(play.dataset.videoUrl).catch(() => status('Could not open the video player.'));
+    return;
+  }
   const button = event.target.closest('[data-node]');
   if (button) select(button.dataset.node);
 };
@@ -1138,14 +1490,38 @@ $('fit').onclick = () => { fit(); reveal(); };
 $('search').oninput = () => updateSearch(true);
 $('prev').onclick = () => findNext(-1);
 $('next').onclick = () => findNext(1);
+let zoomTarget;
 function zoom(factor) {
-  scale = Math.min(2, Math.max(0.01, scale * factor));
-  sizeDiagram();
-  reveal(false);
+  const target = Math.min(2, Math.max(0.01, (focusFrame !== undefined && zoomTarget !== undefined ? zoomTarget : scale) * factor));
+  cancelFocusAnimation();
+  zoomTarget = target;
+  const viewport = $('viewport');
+  const startScale = scale;
+  const startLeft = viewport.scrollLeft;
+  const startTop = viewport.scrollTop;
+  const centerX = startLeft / startScale;
+  const centerY = startTop / startScale;
+  const start = performance.now();
+  const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220;
+  function step(now) {
+    const progress = duration ? Math.min(1, (now - start) / duration) : 1;
+    const eased = 1 - Math.pow(1 - progress, 3);
+    scale = startScale + (target - startScale) * eased;
+    sizeDiagram();
+    viewport.scrollTo(centerX * scale, centerY * scale);
+    if (progress < 1) focusFrame = requestAnimationFrame(step);
+    else {
+      focusFrame = undefined;
+      zoomTarget = undefined;
+    }
+  }
+  focusFrame = requestAnimationFrame(step);
 }
 $('minus').onclick = () => zoom(1 / 1.2);
 $('plus').onclick = () => zoom(1.2);
 const viewport = $('viewport');
+viewport.addEventListener('wheel', cancelFocusAnimation, { passive: true });
+viewport.addEventListener('pointerdown', cancelFocusAnimation);
 function inkPath(stroke) {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   path.setAttribute('stroke', stroke.color);
@@ -1368,8 +1744,44 @@ window.addEventListener('beforeunload', (event) => {
     event.returnValue = false;
   }
 });
+$('undo-action').onclick = () => restore(undo, redo);
+$('redo-action').onclick = () => restore(redo, undo);
+$('open-about').onclick = () => $('about').showModal();
+let zoomEntryTimer;
+const zoomDialog = $('zoom-dialog');
+const zoomPercent = $('zoom-percent');
+function applyZoomEntry() {
+  clearTimeout(zoomEntryTimer);
+  if (!zoomDialog.open) return;
+  const value = Number(zoomPercent.value);
+  if (!/^\d{2,3}$/.test(zoomPercent.value) || value < 10 || value > 100) return;
+  scale = value / 100;
+  sizeDiagram();
+  zoomDialog.close();
+  reveal(false);
+  status('Zoom ' + value + '%.');
+}
+function openZoomEntry() {
+  zoomPercent.value = '';
+  zoomDialog.showModal();
+  zoomPercent.focus();
+}
+zoomPercent.oninput = () => {
+  clearTimeout(zoomEntryTimer);
+  zoomPercent.value = zoomPercent.value.replace(/\D/g, '');
+  if (zoomPercent.value === '100') applyZoomEntry();
+  else zoomEntryTimer = setTimeout(applyZoomEntry, 800);
+};
+zoomPercent.onkeydown = (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); applyZoomEntry(); }
+};
+zoomDialog.onclose = () => clearTimeout(zoomEntryTimer);
 document.addEventListener('keydown', (event) => {
-  if ($('settings').open || $('editor').open || $('connector-editor').open || event.isComposing) return;
+  if (!matchesShortcut(event, 'zoomIn') && !matchesShortcut(event, 'zoomOut')) {
+    cancelFocusAnimation();
+    zoomTarget = undefined;
+  }
+  if ($('about').open || zoomDialog.open || $('settings').open || $('editor').open || $('connector-editor').open || event.isComposing) return;
   const is = (action) => matchesShortcut(event, action);
   const globalActions = {
     find: () => { $('search').focus(); $('search').select(); },
@@ -1378,7 +1790,9 @@ document.addEventListener('keydown', (event) => {
     save: () => fileAction('save'),
     saveAs: () => fileAction('save-as'),
     open: () => fileAction('open'),
-    new: () => fileAction('new')
+    new: () => fileAction('new'),
+    zoomIn: () => zoom(1.2),
+    zoomOut: () => zoom(1 / 1.2)
   };
   const editingText = event.target.matches('input, textarea, [contenteditable]');
   const globalAction = (!editingText || event.ctrlKey || event.metaKey)
@@ -1413,6 +1827,11 @@ document.addEventListener('keydown', (event) => {
   if (event.target.matches('input, select, textarea, [contenteditable]')) return;
   if (event.target.matches('button:not(.node)') &&
       ['Enter', ' '].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) return;
+  if (is('zoomTo')) {
+    event.preventDefault();
+    if (!event.repeat) openZoomEntry();
+    return;
+  }
   if (pending && is('confirmReattach') && !event.target.matches('button:not(.node)')) {
     event.preventDefault();
     if (!event.repeat) act('attach');
@@ -1423,7 +1842,7 @@ document.addEventListener('keydown', (event) => {
     if (!event.repeat) finishConnector();
     return;
   }
-  const action = ['child', 'sibling', 'rich', 'edit', 'delete', 'attach', 'connect', 'collapse', 'symbol', 'doodle', 'level1', 'level2', 'level3'].find(is);
+  const action = ['child', 'sibling', 'rich', 'edit', 'delete', 'splice', 'attach', 'connect', 'collapse', 'symbol', 'doodle', 'level1', 'level2', 'level3', 'focus', 'siblingBack', 'siblingForward'].find(is);
   if (action) {
     event.preventDefault();
     if (!event.repeat) act(action);
