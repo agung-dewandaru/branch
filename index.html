@@ -1,21 +1,26 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'">
-<title>Branch3</title><link rel="stylesheet" href="style.css"><script src="keymap.js" defer></script><script src="video.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script></head>
+<title>Branch3</title><link rel="stylesheet" href="style.css"><script src="keymap.js" defer></script><script src="video.js" defer></script><script src="app.js" defer></script><script src="settings.js" defer></script><script src="query-ui.js" defer></script></head>
 <body>
 <header><div class="brand"><img class="brand-icon" src="tree.svg" alt=""> Branch3</div><div id="document" title="Current map"></div>
-<nav aria-label="File actions"><button id="open-about">About</button><button id="open-settings">Settings</button><button id="new">New</button><button id="open">Open</button><button id="save">Save</button><button id="save-as">Save As…</button><button id="pdf" class="dark">Export PDF ↗</button></nav></header>
+<nav aria-label="File actions"><button id="open-about">About</button><button id="open-settings">Settings</button><button id="new">New</button><button id="open">Open</button><button id="recents">Recents</button><button id="save">Save</button><button id="save-as">Save As…</button><button id="pdf" class="dark">Export PDF ↗</button></nav></header>
 <main>
-<aside><h2>Map tools</h2>
+<aside id="map-tools" aria-label="Map tools"><h2>Map tools</h2>
 <button data-action="child">Add child <kbd>Cmd/Ctrl+Enter</kbd></button>
+<button data-action="parent">Add parent <kbd>P</kbd></button>
 <button data-action="sibling">Add sibling <kbd>Enter</kbd></button>
-<button data-action="symbol">Add symbol <kbd>⌘+Shift+Enter</kbd></button>
-<button data-action="rich">Add rich text <kbd>⇧ Enter</kbd></button>
+<button data-action="aiQuery">AI Query <kbd>Q</kbd></button>
 <button data-action="doodle" id="doodle">Doodle <kbd>D</kbd></button>
-<button data-action="edit">Edit label <kbd>E</kbd></button>
+<button data-action="edit">Edit node <kbd>E</kbd></button>
 <button data-action="collapse">Collapse / expand <kbd>.</kbd></button>
+<button data-action="numberChildren">Number children <kbd>N</kbd></button>
+<button data-action="mark">Mark selection <kbd>M</kbd></button>
+<button data-action="groups">Groups <kbd>G</kbd></button>
 <button data-action="connect" id="connect">Connect nodes <kbd>C</kbd></button>
-<button data-action="attach" id="attach">Reattach <kbd>R</kbd></button>
+<button data-action="relations" id="relations-toggle" aria-pressed="false">Node relations <kbd>R</kbd></button>
+<button data-action="copy">Copy branch <kbd>⌘+C</kbd></button>
+<button data-action="cut">Cut branch <kbd>⌘+X</kbd></button>
 <button data-action="siblingBack">Move backward <kbd>&lt;</kbd></button>
 <button data-action="siblingForward">Move forward <kbd>&gt;</kbd></button>
 <button data-action="splice">Splice node <kbd>S</kbd></button>
@@ -35,9 +40,10 @@
 <button data-action="focus">Focus selected <kbd>F</kbd></button>
 <button id="fit">Fit to view <kbd id="fit-key">0</kbd></button>
 <div class="divider"></div><h2>Keyboard</h2>
-<p><kbd>↑ ↓ ← →</kbd> Select nodes</p><p><kbd>Shift</kbd> + arrows to move</p><p><kbd id="undo-key"></kbd> Undo</p><p><kbd id="find-key"></kbd> Find nodes</p>
+<p><kbd>↑ ↓ ← →</kbd> Select nodes</p><p><kbd id="move-key"></kbd> + arrows to move</p><p><kbd id="undo-key"></kbd> Undo</p><p><kbd id="find-key"></kbd> Find nodes</p>
 </aside>
 <section id="workspace" aria-label="Mind map">
+<button type="button" id="sidebar-toggle" aria-controls="map-tools" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button>
 <div class="canvas-toolbar"><label class="search">⌕ <input id="search" type="search" placeholder="Find text or :color…" aria-label="Find a node by text or color, for example :amber"></label><span id="matches" aria-live="polite"></span><button id="prev" aria-label="Previous match">↑</button><button id="next" aria-label="Next match">↓</button></div>
 <div id="viewport"><div id="space"><div id="diagram" aria-label="Map nodes"><svg id="edges" aria-hidden="true"></svg><svg id="ink" aria-hidden="true"></svg></div></div></div>
 <div id="doodle-panel" role="group" aria-label="Doodle options" hidden>
@@ -47,27 +53,57 @@
 <button id="finish-doodle">Done</button>
 </div>
 <div class="zoom"><button id="minus" aria-label="Zoom out">−</button><output id="zoom">100%</output><button id="plus" aria-label="Zoom in">+</button></div>
-</section></main>
-<footer><span id="status" role="status">Ready</span><span id="count"></span></footer>
+<section id="relations-panel" aria-labelledby="relations-title" hidden>
+<div class="relations-heading"><h2 id="relations-title">Node relations</h2><button id="close-relations" aria-label="Close node relations">×</button></div>
+<p id="relations-node"></p><div class="relations-actions"><button id="edit-relations" disabled>Edit label</button><button id="delete-relations" disabled>Delete</button><button id="connect-relations">Connect</button></div><p class="relations-selection-row"><span id="relations-selection" role="status">No relations selected</span> <a href="#" id="select-all-relations">Select all</a> <a href="#" id="deselect-relations">Deselect</a></p><div id="relations-list"></div>
+</section></section></main>
+<footer><nav hidden class="map-navigation" aria-label="Linked map navigation"><button id="back-map" disabled>← Back</button><button id="forward-map" disabled>Forward →</button></nav><span id="status" role="status">Ready</span><span id="count"></span></footer>
 <dialog id="editor"><form method="dialog"><h2 id="editor-title">Add child</h2>
-<div class="settings-tabs node-tabs" role="tablist" aria-label="Node type">
+<div class="settings-tabs node-tabs" role="tablist" aria-label="Node editor">
 <button type="button" role="tab" id="simple-node-tab" aria-controls="simple-fields">Simple</button>
 <button type="button" role="tab" id="rich-node-tab" aria-controls="rich-fields">Rich Text</button>
 <button type="button" role="tab" id="symbol-node-tab" aria-controls="symbol-fields">Symbol</button>
+<button type="button" role="tab" id="file-node-tab" aria-controls="file-fields">File</button>
 <button type="button" role="tab" id="video-node-tab" aria-controls="video-fields">Video</button>
 <button type="button" role="tab" id="image-node-tab" aria-controls="image-fields">Image</button>
+<button type="button" role="tab" id="math-node-tab" aria-controls="math-fields">Math Operator</button>
+<button type="button" role="tab" id="links-node-tab" aria-controls="links-fields">Links</button>
 <button type="button" role="tab" id="ai-node-tab" aria-controls="ai-fields"><span aria-hidden="true">❄︎</span> AI Assistant</button>
 </div>
-<div id="node-name-field"><label for="label">Name</label><input id="label" maxlength="120" required></div>
+<div id="node-name-field"><div class="node-name-actions"><label for="label">Name</label><button type="button" id="insert-symbol" aria-haspopup="dialog">Insert symbol</button></div><input id="label" maxlength="120" required></div>
+<section id="math-fields" role="tabpanel" aria-labelledby="math-node-tab" hidden>
+<label for="math-operator">Operator</label><select id="math-operator">
+<option value="+">Sum (+)</option>
+<option value="*">Multiply (*)</option>
+<option value="/">Divide (/)</option>
+<option value="-">Subtract (-)</option>
+</select>
+<p>Uses the values of its direct children in tree order. Use numeric node names or other Math Operator nodes.</p>
+</section>
 <section id="ai-fields" role="tabpanel" aria-labelledby="ai-node-tab" hidden>
-<fieldset id="ai-mode-options"><legend>AI mode</legend>
-<label><input type="radio" name="ai-mode" value="generator" checked> AI topic generator</label>
-<label><input type="radio" name="ai-mode" value="editor"> AI node editor</label>
-</fieldset>
 <label id="ai-topic-label" for="ai-topic">Topic</label><input id="ai-topic" maxlength="500" placeholder="Enter a topic">
-<p id="ai-mode-description"></p>
+<div class="ai-generation-options">
+<label for="ai-depth">Depth</label>
+<select id="ai-depth">
+<option value="shallow">Shallow — node labels only</option>
+<option value="medium" selected>Medium — definitions and descriptions</option>
+<option value="in-depth">In-depth — subnodes, details, and links or images</option>
+</select>
+<label for="ai-context">Context</label>
+<select id="ai-context">
+<option value="topic">Send only topic</option>
+<option value="tree">Send entire tree for better context</option>
+</select>
+</div>
 <p id="ai-replace-note">Applying replaces the subtree with the returned result. You can undo the entire change.</p>
 <p id="ai-note" role="status"></p>
+</section>
+<section id="file-fields" role="tabpanel" aria-labelledby="file-node-tab" hidden>
+<div id="file-drop" tabindex="0">Drop a PDF, Word, Excel, PowerPoint, or .branch file here</div>
+<button id="choose-import" type="button">Choose file…</button>
+<label class="extract-option"><input type="checkbox" id="extract-document"> Extract slide, paper, or Branch tree</label>
+<p>Branch trees are imported locally. Other document extraction uses your AI key to send the document to OpenAI. Slides become per-slide summaries. Papers, theses, and dissertations receive six analysis branches. Applying again replaces this node’s existing descendants.</p>
+<p id="file-message" role="status"></p>
 </section>
 <section id="video-fields" role="tabpanel" aria-labelledby="video-node-tab" hidden>
 <label for="video-url">YouTube or Vimeo URL</label><input id="video-url" type="url" placeholder="https://www.youtube.com/watch?v=…">
@@ -80,6 +116,11 @@
 </label><p>Images are fitted within 200 × 200 pixels and 50 KB.</p><p id="image-message" role="status"></p>
 </section>
 <section id="simple-fields" role="tabpanel" aria-labelledby="simple-node-tab"></section>
+<section id="links-fields" role="tabpanel" aria-labelledby="links-node-tab" hidden>
+<label for="node-links">Source URLs (one per line)</label>
+<textarea id="node-links" rows="5" aria-describedby="links-error"></textarea>
+<p id="links-error" role="alert"></p>
+</section>
 <section id="symbol-fields" role="tabpanel" aria-labelledby="symbol-node-tab" hidden>
 <fieldset><legend>Symbol</legend><label for="symbol-search">Find a symbol</label><input id="symbol-search" type="search" placeholder="Search symbols"><div id="symbol-options"></div><p id="symbol-empty" role="status" hidden>No matching symbols.</p></fieldset>
 <label for="symbol-color">Symbol color</label><select id="symbol-color"></select>
@@ -99,9 +140,44 @@
 <div id="rich-body" contenteditable="true" role="textbox" aria-label="Rich text" aria-multiline="true"></div>
 <p id="rich-error" role="alert"></p>
 </section><div><button id="apply-node" value="ok" class="dark">Apply</button><button type="button" id="cancel-edit">Cancel</button></div></form><p id="ai-progress" role="status" hidden>Generating child nodes…</p></dialog>
+<dialog id="insert-symbol-dialog" aria-labelledby="insert-symbol-title">
+<h2 id="insert-symbol-title">Insert symbol</h2>
+<label for="insert-symbol-search">Find a symbol</label><input id="insert-symbol-search" type="search" placeholder="Search symbols" autofocus>
+<div id="insert-symbol-options" role="group" aria-label="Symbols"></div>
+<p id="insert-symbol-empty" role="status" hidden>No matching symbols.</p>
+<p id="insert-symbol-error" role="status" hidden></p>
+<form method="dialog"><div><button>Cancel</button></div></form>
+</dialog>
+<dialog id="numbering-dialog" aria-labelledby="numbering-title">
+<form method="dialog">
+<h2 id="numbering-title">Number children</h2>
+<label for="child-numbering">Numbering system</label>
+<select id="child-numbering" autofocus>
+<option value="">None</option>
+<option value="roman">Roman (I, II, III)</option>
+<option value="arabic">Arabic (1, 2, 3)</option>
+<option value="letter">Letter (A, B, C)</option>
+</select>
+<p id="numbering-notice" role="status" hidden>The numbering will not appear since this node has no child</p>
+<div><button id="cancel-numbering" type="button">Cancel</button><button class="dark">Apply</button></div>
+</form>
+</dialog>
+<dialog id="groups-dialog" aria-labelledby="groups-title">
+<h2 id="groups-title">Groups</h2>
+<form method="dialog"><div><button autofocus>Close</button></div></form>
+<p id="groups-empty" hidden>No marked groups yet.</p>
+<div id="groups-list"></div>
+<p id="groups-status" role="status"></p>
+</dialog>
+<dialog id="mark-dialog" aria-labelledby="mark-title"><form method="dialog">
+<h2 id="mark-title">Mark selection</h2>
+<label for="mark-label">Label</label><input id="mark-label" maxlength="120" required autofocus>
+<span id="mark-color-label">Colour</span><div id="mark-color" class="mark-palette" role="group" aria-labelledby="mark-color-label"></div>
+<div><button type="button" id="remove-mark" hidden>Remove mark</button><button type="button" id="cancel-mark">Cancel</button><button class="dark">Apply</button></div>
+</form></dialog>
 <dialog id="connector-editor"><form method="dialog">
 <h2>Connector caption</h2><label for="connector-caption">Caption (optional)</label>
-<input id="connector-caption" maxlength="120">
+<input id="connector-caption" maxlength="120" list="relation-label-options" autocomplete="off"><datalist id="relation-label-options"></datalist>
 <div><button value="connect" class="dark">Connect</button><button type="button" id="cancel-connector">Cancel</button></div>
 </form></dialog>
 <div id="save-toast" role="status" aria-live="polite"></div>
@@ -150,5 +226,36 @@
 <h2 id="about-title">Branch3</h2>
 <p>Branch3 is a keyboard oriented-minimalist mindmapping application for personal productivity, made with Care and Love from STEI ITB Bandung (C) 2026 Agung Dewandaru</p>
 <form method="dialog"><button class="dark">Close</button></form>
+</dialog>
+<dialog id="query-dialog" aria-labelledby="query-title">
+<h2 id="query-title">AI Query</h2>
+<div class="settings-tabs" role="tablist" aria-label="AI Query sections">
+<button type="button" id="query-chat-tab" role="tab" aria-controls="query-chat-panel" aria-selected="true">Conversation</button>
+<button type="button" id="query-description-tab" role="tab" aria-controls="query-description-panel" aria-selected="false" tabindex="-1">Description</button>
+</div>
+<section id="query-chat-panel" role="tabpanel" aria-labelledby="query-chat-tab">
+<div id="query-chat-log" role="log" aria-label="AI Query conversation" tabindex="0"></div>
+<form id="query-compose">
+<label for="query-text">Message</label>
+<textarea id="query-text" rows="2" maxlength="2000" required placeholder="Ask about this map or give an instruction"></textarea>
+<button type="submit" id="query-run" class="dark">Send</button>
+</form>
+<ol id="query-steps" aria-label="Query plan"></ol>
+</section>
+<section id="query-description-panel" role="tabpanel" aria-labelledby="query-description-tab" hidden>
+<label for="query-description">Document description</label>
+<textarea id="query-description" rows="6" maxlength="12000" placeholder="Describe the entities and relationships, or choose Learn."></textarea>
+<button type="button" id="query-learn">Learn</button>
+</section>
+<p>AI Query sends map content, the description, and recent conversation to OpenAI.</p>
+<p id="query-status" role="status"></p>
+<div class="query-actions"><button type="button" id="query-close">Close</button></div>
+</dialog>
+<dialog id="recents-dialog" aria-labelledby="recents-title">
+<h2 id="recents-title">Recent maps</h2>
+<label for="recents-search">Find a recent map</label><input id="recents-search" type="search" placeholder="Search filename or path…" autocomplete="off">
+<div id="recent-list"></div>
+<p id="recents-message" role="status"></p>
+<form method="dialog"><button>Close</button></form>
 </dialog>
 </body></html>

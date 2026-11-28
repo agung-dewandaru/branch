@@ -6,6 +6,7 @@ function shortcutLabel(action) {
   return shortcuts[action][0].replace('Mod', modifier).replace('Meta', '⌘');
 }
 function updateShortcutLabels() {
+  $('move-key').textContent = modifier + '+Shift';
   for (const button of document.querySelectorAll('[data-action]')) {
     button.querySelector('kbd').textContent = shortcutLabel(button.dataset.action);
   }
@@ -105,6 +106,9 @@ const symbolColors = {
   blue: ['Blue', '#3269b3'], amber: ['Amber', '#a46a12'], rose: ['Rose', '#b13e63'],
   violet: ['Violet', '#7946a2'], teal: ['Teal', '#167b7a'], gray: ['Slate', '#566572']
 };
+const insertSymbolDialog = $('insert-symbol-dialog');
+const insertSymbolSearch = $('insert-symbol-search');
+const insertSymbolError = $('insert-symbol-error');
 for (const [id, [glyph, name, keywords = '']] of Object.entries(symbols)) {
   const choice = document.createElement('label');
   choice.dataset.search = (name + ' ' + glyph + ' ' + keywords).toLowerCase();
@@ -119,18 +123,45 @@ for (const [id, [glyph, name, keywords = '']] of Object.entries(symbols)) {
   preview.setAttribute('aria-hidden', 'true');
   choice.append(input, preview);
   $('symbol-options').append(choice);
+  const insert = document.createElement('button');
+  insert.type = 'button';
+  insert.className = 'symbol-glyph';
+  insert.textContent = glyph;
+  insert.title = name;
+  insert.setAttribute('aria-label', name);
+  insert.dataset.search = choice.dataset.search;
+  insert.onclick = () => {
+    const field = $('label');
+    const { selectionStart, selectionEnd } = field;
+    if (field.value.length - (selectionEnd - selectionStart) + glyph.length > field.maxLength) {
+      insertSymbolError.textContent = 'The node name can contain up to ' + field.maxLength + ' characters.';
+      insertSymbolError.hidden = false;
+      return;
+    }
+    field.setRangeText(glyph, selectionStart, selectionEnd, 'end');
+    insertSymbolDialog.close();
+    field.focus();
+  };
+  $('insert-symbol-options').append(insert);
 }
-function filterSymbols() {
-  const query = $('symbol-search').value.trim().toLowerCase();
+function filterSymbols(prefix = '') {
+  const query = $(prefix + 'symbol-search').value.trim().toLowerCase();
   const terms = query.split(/\s+/);
   let hasMatch = false;
-  for (const choice of $('symbol-options').children) {
+  for (const choice of $(prefix + 'symbol-options').children) {
     choice.hidden = !terms.every((term) => choice.dataset.search.includes(term));
     hasMatch ||= !choice.hidden;
   }
-  $('symbol-empty').hidden = hasMatch;
+  $(prefix + 'symbol-empty').hidden = hasMatch;
 }
-$('symbol-search').oninput = filterSymbols;
+$('symbol-search').oninput = () => filterSymbols();
+insertSymbolSearch.oninput = () => filterSymbols('insert-');
+$('insert-symbol').onclick = () => {
+  insertSymbolSearch.value = '';
+  insertSymbolError.hidden = true;
+  filterSymbols('insert-');
+  insertSymbolDialog.showModal();
+};
 $('symbol-search').onkeydown = (event) => {
   if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
 };
@@ -184,17 +215,37 @@ const node = (id, parent, label) => ({ id, parent, label, dx: 0, dy: 0 });
 let map = {
   layout: 'balanced',
   nodes: [
-    node('root', null, 'Studio project'), node('ideas', 'root', 'Explore'),
-    node('plan', 'root', 'Plan'), node('build', 'root', 'Make'),
-    node('review', 'root', 'Review'), node('references', 'ideas', 'Collect references'),
-    node('questions', 'ideas', 'List open questions'), node('scope', 'plan', 'Set the scope'),
-    node('milestones', 'plan', 'Pick milestones'), node('draft', 'build', 'First draft'),
-    node('feedback', 'review', 'Gather feedback')
+    node('root', null, 'Welcome to Branch3'),
+    node('create', 'root', 'Create and edit'),
+    node('navigate', 'root', 'Explore your map'),
+    node('style', 'root', 'Make it yours'),
+    node('files', 'root', 'Save and share'),
+    node('ai', 'root', 'Explore AI features'),
+    node('add-child', 'create', 'Add child · ' + shortcutLabel('child')),
+    node('edit-label', 'create', 'Edit node · ' + shortcutLabel('edit')),
+    node('pan', 'navigate', 'Drag the background to pan'),
+    node('fit', 'navigate', 'Fit map · ' + shortcutLabel('fit')),
+    node('color', 'style', 'Choose a color in the sidebar'),
+    node('types', 'style', 'Try Rich Text, Symbol or Image tabs'),
+    node('save-map', 'files', 'Save locally · ' + shortcutLabel('save')),
+    node('export-map', 'files', 'Export your map as PDF'),
+    node('ai-key', 'ai', 'Add your API key in Settings → AI'),
+    node('ai-generate', 'ai', 'Generate a topic tree in AI Assistant'),
+    node('ai-query', 'ai', 'Learn and query your map · ' + shortcutLabel('aiQuery')),
+    node('ai-extract', 'ai', 'Extract slides or papers in the File tab')
   ]
 };
+
 let selected = 'root';
+let cutClipboard = null;
+let selectedNodes = new Set(['root']);
+let selectionAnchor = 'root';
 let pending = null;
 let connectorSource = null;
+let relationsVisible = false;
+let relationSelection = new Set();
+let relationSelectionOwner;
+let relationSelectionVersion;
 let file = null;
 let clean = JSON.stringify(map);
 let undo = [];
@@ -235,6 +286,7 @@ function scheduleAutosave() {
 async function runAutosave() {
   if (!autosaveEnabled || !file || !dirty()) return;
   if (busy) return scheduleAutosave();
+  rememberView(false);
   const target = file;
   const version = documentVersion;
   const snapshot = JSON.stringify(map);
@@ -254,8 +306,26 @@ async function runAutosave() {
   });
   await autosaveInFlight;
 }
+let viewSaveTimer;
+let restoringView = false;
+function rememberView(schedule = true) {
+  clearTimeout(viewSaveTimer);
+  if (restoringView) return;
+  const viewport = $('viewport');
+  const view = { zoom: scale, x: viewport.scrollLeft, y: viewport.scrollTop };
+  if (JSON.stringify(view) === JSON.stringify(map.view)) return;
+  map.view = view;
+  $('document').textContent = map.nodes[0].label + (dirty() ? ' •' : '');
+  if (schedule) scheduleAutosave();
+}
+function scheduleViewSave() {
+  if (restoringView) return;
+  clearTimeout(viewSaveTimer);
+  viewSaveTimer = setTimeout(rememberView, 160);
+}
 function commit(change) {
-  undo.push({ map: structuredClone(map), selected });
+  rememberView(false);
+  undo.push({ map: structuredClone(map), selected, selection: [...selectedNodes], anchor: selectionAnchor });
   if (undo.length > 100) undo.shift();
   redo = [];
   change();
@@ -264,8 +334,11 @@ function commit(change) {
 }
 function restore(from, to) {
   if (!from.length) return;
-  to.push({ map, selected });
-  ({ map, selected } = from.pop());
+  to.push({ map, selected, selection: [...selectedNodes], anchor: selectionAnchor });
+  const snapshot = from.pop();
+  ({ map, selected } = snapshot);
+  selectedNodes = new Set(snapshot.selection ?? [selected]);
+  selectionAnchor = snapshot.anchor ?? selected;
   pending = null;
   connectorSource = null;
   render();
@@ -273,12 +346,72 @@ function restore(from, to) {
   scheduleAutosave();
 }
 
-const nodeTypes = ['simple', 'rich', 'symbol', 'image', 'video'];
+const nodeTypes = ['simple', 'rich', 'symbol', 'image', 'video', 'file', 'math'];
+const mathOperators = ['+', '*', '/', '-'];
+function calculateMathNodes(nodes) {
+  const operands = new Map();
+  for (const item of nodes) {
+    if (!operands.has(item.parent)) operands.set(item.parent, []);
+    operands.get(item.parent).push(item);
+  }
+  const results = new Map();
+  function value(item) {
+    if (nodeType(item) !== 'math') {
+      const label = item.label.trim();
+      return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(label) ? Number(label) : NaN;
+    }
+    if (results.has(item.id)) return results.get(item.id);
+    const values = (operands.get(item.id) ?? []).map(value);
+    let result = NaN;
+    if (values.length && values.every(Number.isFinite)) {
+      result = values.reduce((a, b) => {
+        switch (item.operator) {
+          case '+': return a + b;
+          case '*': return a * b;
+          case '/': return a / b;
+          case '-': return a - b;
+        }
+      });
+    }
+    results.set(item.id, result);
+    return result;
+  }
+  for (const item of nodes) if (nodeType(item) === 'math') value(item);
+  return results;
+}
 function nodeType(item) {
   return item.type ?? (item.rich !== undefined ? 'rich' : item.symbol !== undefined ? 'symbol' : 'simple');
 }
-function nodeElement(item, color) {
+const numberingSystems = ['roman', 'arabic', 'letter'];
+function formatChildNumber(number, system) {
+  if (system === 'letter') {
+    let letters = '';
+    while (number > 0) {
+      number--;
+      letters = String.fromCharCode(65 + number % 26) + letters;
+      number = Math.floor(number / 26);
+    }
+    return letters;
+  }
+  if (system === 'roman') {
+    let roman = '';
+    for (const [value, glyph] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']]) {
+      roman += glyph.repeat(Math.floor(number / value));
+      number %= value;
+    }
+    return roman;
+  }
+  return String(number);
+}
+function numberedNodeLabel(item) {
+  const system = map.nodes.find(node => node.id === item.parent)?.childNumbering;
+  if (!system) return item.label;
+  const index = children(item.parent).findIndex(node => node.id === item.id);
+  return formatChildNumber(index + 1, system) + '. ' + item.label;
+}
+function nodeElement(item, color, mathValue) {
   const type = nodeType(item);
+  const displayLabel = numberedNodeLabel(item);
   const [fill, border] = item.tag ? tags[item.tag].slice(1) : palettes[Math.max(0, color)];
   const element = document.createElement('div');
   element.className = 'node';
@@ -286,13 +419,29 @@ function nodeElement(item, color) {
   element.classList.toggle('tagged', Boolean(item.tag));
   element.classList.toggle('rich', type === 'rich');
   element.setAttribute('role', 'button');
-  element.setAttribute('aria-label', item.label);
+  element.setAttribute('aria-label', displayLabel);
   element.dataset.node = item.id;
   element.style.setProperty('--fill', fill);
   element.style.setProperty('--border', border);
   element.style.setProperty('--node-font', fonts[item.font ?? 'default'][1]);
   element.style.setProperty('--node-size', (item.fontSize ?? 14) + 'px');
-  if (type === 'video') {
+  if (type === 'file') {
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'file-open';
+    open.dataset.importFile = item.fileImport.file;
+    open.title=item.fileImport.file.endsWith('.branch')?'Open linked map':item.fileImport.name;
+    const icon = document.createElement('span');
+    icon.textContent = '▤';
+    icon.className = 'file-icon';
+    const extension = document.createElement('span');
+    extension.textContent = item.fileImport.name.split('.').at(-1).toUpperCase();
+    open.append(icon, extension);
+    open.setAttribute('aria-label', 'Open ' + item.fileImport.name);
+    const label = document.createElement('span');
+    label.textContent = displayLabel;
+    element.append(open,label);
+  } else if (type === 'video') {
     element.classList.add('video-node');
     const preview = document.createElement('button');
     preview.className = 'video-play';
@@ -309,7 +458,7 @@ function nodeElement(item, color) {
     play.textContent = '▶';
     preview.append(play);
     const label = document.createElement('span');
-    label.textContent = item.label;
+    label.textContent = displayLabel;
     element.append(preview, label);
   } else if (type === 'image') {
     element.classList.add('image-node');
@@ -319,7 +468,7 @@ function nodeElement(item, color) {
     picture.height = item.image.height;
     picture.alt = '';
     const label = document.createElement('span');
-    label.textContent = item.label;
+    label.textContent = displayLabel;
     element.append(picture, label);
   } else if (type === 'symbol') {
     const line = document.createElement('span');
@@ -330,14 +479,23 @@ function nodeElement(item, color) {
     icon.style.setProperty('--symbol-color', symbolColors[item.symbolColor ?? 'default'][1]);
     icon.setAttribute('aria-hidden', 'true');
     const label = document.createElement('span');
-    label.textContent = item.label;
+    label.textContent = displayLabel;
     line.append(icon, label);
     element.append(line);
-  } else if (type === 'simple') element.textContent = item.label;
+  } else if (type === 'math') {
+    const caption = document.createElement('span');
+    caption.textContent = displayLabel;
+    const result = document.createElement('strong');
+    result.className = 'math-result';
+    result.textContent = (item.label === item.operator ? '= ' : item.operator + ' = ') +
+      (Number.isFinite(mathValue) ? String(Number(mathValue.toPrecision(15))) : 'ERR');
+    element.append(caption, result);
+    element.setAttribute('aria-label', displayLabel + ' ' + result.textContent);
+  } else if (type === 'simple') element.textContent = displayLabel;
   else {
     const title = document.createElement('span');
     title.className = 'node-title';
-    title.textContent = item.label;
+    title.textContent = displayLabel;
     const body = document.createElement('div');
     body.className = 'rich-content';
     body.innerHTML = item.rich ?? '';
@@ -364,18 +522,19 @@ function nodeElement(item, color) {
     dots.setAttribute('aria-hidden', 'true');
     for (let i = 0; i < childCount; i++) dots.append(document.createElement('span'));
     element.append(dots);
-    element.setAttribute('aria-label', item.label + ', ' + childCount + ' collapsed children');
+    element.setAttribute('aria-label', element.getAttribute('aria-label') + ', ' + childCount + ' collapsed children');
   }
   return element;
 }
 function geometry() {
+  const mathResults = map.nodes.some(item => nodeType(item) === 'math') ? calculateMathNodes(map.nodes) : new Map();
   const vertical = map.layout === 'down';
   const root = map.nodes[0];
   const visible = [root];
   const visibleChildren = (item) => item.collapsed ? [] : children(item.id);
   for (const item of visible) visible.push(...visibleChildren(item));
   const elements = visible.map((item) => {
-    const element = nodeElement(item, 0);
+    const element = nodeElement(item, 0, mathResults.get(item.id));
     const w = nodeType(item) === 'video' ? 290 : nodeType(item) === 'image' ? 226 : nodeType(item) === 'rich' ? 260 : item.parent === null ? 180 : 156;
     element.classList.add('node-measure');
     element.style.width = w + 'px';
@@ -384,7 +543,9 @@ function geometry() {
   const measure = document.createElement('div');
   measure.append(...elements.map(({ element }) => element));
   document.body.append(measure);
-  const sizes = new Map(elements.map(({ item, element, w }) => [item.id, { w, h: Math.max(48, Math.ceil(element.getBoundingClientRect().height)) }]));
+  const sizes = new Map(elements.map(({ item, element, w }) => [item.id, {
+    w, h: Math.max(48, Math.ceil(element.getBoundingClientRect().height)), mathValue: mathResults.get(item.id)
+  }]));
   measure.remove();
   const horizontalGap = Math.max(...elements.map(({ w }) => w)) + 48;
   const levelHeights = [];
@@ -451,6 +612,7 @@ function sizeDiagram() {
   Object.assign(diagram.style, { left: (spaceWidth - width * scale) / 2 + 'px',
     top: (spaceHeight - height * scale) / 2 + 'px', transform: 'scale(' + scale + ')' });
   $('zoom').textContent = Math.round(scale * 100) + '%';
+  scheduleViewSave();
 }
 let layoutAnimationVersion = 0;
 const layoutGhosts = new Set();
@@ -501,14 +663,234 @@ function animateLayout(previous) {
     $('edges').animate([{ opacity: .25 }, { opacity: 1 }], timing);
   });
 }
+function joinMarkBoxes(boxes, obstacles) {
+  const joins = [];
+  const radius = 5;
+  const gap = (a1, a2, b1, b2) => Math.max(0, a1 - b2, b1 - a2);
+  function endpoints(a1, a2, b1, b2) {
+    const low = Math.max(a1, b1), high = Math.min(a2, b2);
+    if (low <= high) return [(low + high) / 2, (low + high) / 2];
+    return a2 < b1 ? [a2 - radius, b1 + radius] : [a1 + radius, b2 - radius];
+  }
+  function corridor(x1, y1, x2, y2) {
+    return { left: Math.min(x1, x2) - radius, right: Math.max(x1, x2) + radius,
+      top: Math.min(y1, y2) - radius, bottom: Math.max(y1, y2) + radius };
+  }
+  function overlap(rectangles) {
+    return rectangles.reduce((total, rect) => total + obstacles.reduce((area, box) => area +
+      Math.max(0, Math.min(rect.right, box.right) - Math.max(rect.left, box.left)) *
+      Math.max(0, Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top)), 0), 0);
+  }
+  // Span the group using the closest available pair of boxes at each step.
+  const distances = boxes.map(() => Infinity);
+  const parents = boxes.map(() => -1);
+  const connected = new Set();
+  distances[0] = 0;
+  for (const _box of boxes) {
+    let next = -1;
+    for (let i = 0; i < boxes.length; i++) {
+      if (!connected.has(i) && (next < 0 || distances[i] < distances[next])) next = i;
+    }
+    const a = boxes[next], b = boxes[parents[next]];
+    if (b) {
+      const [x1, x2] = endpoints(a.left, a.right, b.left, b.right);
+      const [y1, y2] = endpoints(a.top, a.bottom, b.top, b.bottom);
+      const horizontal = [corridor(x1, y1, x2, y1), corridor(x2, y1, x2, y2)];
+      const vertical = [corridor(x1, y1, x1, y2), corridor(x1, y2, x2, y2)];
+      joins.push(...(overlap(horizontal) <= overlap(vertical) ? horizontal : vertical));
+    }
+    connected.add(next);
+    for (let i = 0; i < boxes.length; i++) {
+      if (connected.has(i)) continue;
+      const other = boxes[i];
+      const distance = gap(a.left, a.right, other.left, other.right) +
+        gap(a.top, a.bottom, other.top, other.bottom);
+      if (distance < distances[i]) {
+        distances[i] = distance;
+        parents[i] = next;
+      }
+    }
+  }
+  return joins;
+}
+function markOutline(boxes, obstacles, joins = []) {
+  const left = Math.min(...boxes.map(box => box.left));
+  const right = Math.max(...boxes.map(box => box.right));
+  const top = Math.min(...boxes.map(box => box.top));
+  const bottom = Math.max(...boxes.map(box => box.bottom));
+  const blockers = obstacles.map(box => ({
+    left: Math.max(left, box.left), right: Math.min(right, box.right),
+    top: Math.max(top, box.top), bottom: Math.min(bottom, box.bottom)
+  })).filter(box => box.left < box.right && box.top < box.bottom);
+  const rectangles = [...boxes, ...blockers, ...joins];
+  const xs = [...new Set(rectangles.flatMap(box => [box.left, box.right]))].sort((a, b) => a - b);
+  const ys = [...new Set(rectangles.flatMap(box => [box.top, box.bottom]))].sort((a, b) => a - b);
+  const stride = xs.length;
+  const size = stride * ys.length;
+  const selected = new Int16Array(size);
+  const blocked = new Int16Array(size);
+  // Accumulate coverage on the grid defined by rectangle edges.
+  for (const [index, box] of rectangles.entries()) {
+    if (index >= boxes.length + blockers.length) break;
+    const grid = index < boxes.length ? selected : blocked;
+    const x1 = xs.indexOf(box.left), x2 = xs.indexOf(box.right);
+    const y1 = ys.indexOf(box.top) * stride, y2 = ys.indexOf(box.bottom) * stride;
+    grid[y1 + x1]++;
+    grid[y1 + x2]--;
+    grid[y2 + x1]--;
+    grid[y2 + x2]++;
+  }
+  for (const grid of [selected, blocked]) {
+    for (let y = 0; y < ys.length; y++) {
+      for (let x = 0; x < stride; x++) {
+        const i = y * stride + x;
+        if (x) grid[i] += grid[i - 1];
+        if (y) grid[i] += grid[i - stride];
+        if (x && y) grid[i] -= grid[i - stride - 1];
+      }
+    }
+  }
+  const filled = Uint8Array.from(selected, value => Number(value > 0));
+  function bridge(start, length, step) {
+    let previous = -1;
+    for (let offset = 0; offset < length; offset++) {
+      const i = start + offset * step;
+      if (selected[i]) {
+        if (previous >= 0) {
+          for (let gap = previous + step; gap < i; gap += step) filled[gap] = 1;
+        }
+        previous = i;
+      }
+      if (blocked[i]) previous = -1;
+    }
+  }
+  // Bridge only gaps between aligned selected rectangles with no intervening node.
+  for (let y = 0; y < ys.length - 1; y++) bridge(y * stride, stride - 1, 1);
+  for (let x = 0; x < stride - 1; x++) bridge(x, ys.length - 1, stride);
+  for (const join of joins) {
+    const x1 = xs.indexOf(join.left), x2 = xs.indexOf(join.right);
+    const y1 = ys.indexOf(join.top), y2 = ys.indexOf(join.bottom);
+    for (let y = y1; y < y2; y++) filled.fill(1, y * stride + x1, y * stride + x2);
+  }
+
+  // Flood the empty space from the grid perimeter so interior gaps have no outline.
+  const outside = new Uint8Array(size);
+  const queue = new Int32Array(size);
+  let tail = 0;
+  function visit(i) {
+    if (!filled[i] && !outside[i]) {
+      outside[i] = 1;
+      queue[tail++] = i;
+    }
+  }
+  const rows = ys.length - 1;
+  const columns = stride - 1;
+  for (let x = 0; x < columns; x++) {
+    visit(x);
+    visit((rows - 1) * stride + x);
+  }
+  for (let y = 0; y < rows; y++) {
+    visit(y * stride);
+    visit(y * stride + columns - 1);
+  }
+  for (let head = 0; head < tail; head++) {
+    const i = queue[head];
+    const x = i % stride, y = Math.floor(i / stride);
+    if (x > 0) visit(i - 1);
+    if (x + 1 < columns) visit(i + 1);
+    if (y > 0) visit(i - stride);
+    if (y + 1 < rows) visit(i + stride);
+  }
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < columns; x++) filled[y * stride + x] = 1 - outside[y * stride + x];
+  }
+
+  const edges = new Map();
+  function edge(from, to) {
+    if (!edges.has(from)) edges.set(from, []);
+    edges.get(from).push(to);
+  }
+  for (let y = 0; y < ys.length - 1; y++) {
+    for (let x = 0; x < stride - 1; x++) {
+      const i = y * stride + x;
+      if (!filled[i]) continue;
+      if (!filled[i - stride]) edge(i, i + 1);
+      if (!filled[i + 1]) edge(i + 1, i + stride + 1);
+      if (!filled[i + stride]) edge(i + stride + 1, i + stride);
+      if (!x || !filled[i - 1]) edge(i + stride, i);
+    }
+  }
+
+  const point = i => xs[i % stride] + ' ' + ys[Math.floor(i / stride)];
+  const paths = [];
+  while (edges.size) {
+    const start = edges.keys().next().value;
+    let i = start;
+    let path = 'M ' + point(start);
+    do {
+      const next = edges.get(i);
+      const to = next.pop();
+      if (!next.length) edges.delete(i);
+      i = to;
+      if (i !== start) path += ' L ' + point(i);
+    } while (i !== start);
+    paths.push(path + ' Z');
+  }
+  if (paths.length > 1 && !joins.length) return markOutline(boxes, obstacles, joinMarkBoxes(boxes, obstacles));
+
+  let labelLeft = left, labelRight = left;
+  for (let x = 0; x < stride - 1;) {
+    if (!filled[x]) { x++; continue; }
+    const start = x;
+    while (filled[x]) x++;
+    if (xs[x] - xs[start] > labelRight - labelLeft) {
+      labelLeft = xs[start];
+      labelRight = xs[x];
+    }
+  }
+  return { path: paths.join(' '), top, labelLeft, labelRight };
+}
+function renderMarks(diagram, edges) {
+  if (!map.marks?.length) return;
+  const bounds = new Map([...positions].map(([id, node]) => [id, {
+    left: node.x - node.w / 2 - 10, right: node.x + node.w / 2 + 10,
+    top: node.y - node.h / 2 - 10, bottom: node.y + node.h / 2 + 10
+  }]));
+  for (const mark of map.marks) {
+    const ids = new Set(mark.ids);
+    const boxes = mark.ids.map(id => bounds.get(id)).filter(Boolean);
+    if (!boxes.length) continue;
+    const obstacles = [...bounds].filter(([id]) => !ids.has(id)).map(([, box]) => box);
+    const { path, top, labelLeft, labelRight } = markOutline(boxes, obstacles);
+    const outline = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    outline.setAttribute('class', 'map-mark');
+    outline.setAttribute('d', path);
+    outline.style.setProperty('--mark-color', symbolColors[mark.color][1]);
+    edges.append(outline);
+    const label = document.createElement('span');
+    label.className = 'map-mark-label';
+    label.textContent = mark.label;
+    Object.assign(label.style, {
+      left: (labelLeft + labelRight) / 2 + 'px', top: top + 'px',
+      maxWidth: labelRight - labelLeft - 24 + 'px'
+    });
+    diagram.append(label);
+  }
+}
 function render() {
+  updateNavigationButtons();
+  if (!selectedNodes.has(selected)) selectedNodes = new Set([selected]);
+  selectedNodes = new Set([...selectedNodes].filter(id => map.nodes.some(node => node.id === id)));
   const previousLayout = captureLayout();
   cancelFocusAnimation();
   $('undo-action').disabled = !undo.length;
   $('redo-action').disabled = !redo.length;
   positions = geometry();
   if (pending && !positions.has(pending)) pending = null;
-  if (connectorSource && !positions.has(connectorSource)) connectorSource = null;
+  if (connectorSource) {
+    connectorSource=connectorSource.filter(id=>positions.has(id));
+    if(!connectorSource.length)connectorSource=null;
+  }
   const diagram = $('diagram');
   const edges = $('edges');
   const ink = $('ink');
@@ -520,6 +902,7 @@ function render() {
   edges.replaceChildren();
   edges.setAttribute('width', width);
   edges.setAttribute('height', height);
+  renderMarks(diagram, edges);
   const printScale = Math.min(1.8, 1040 / width, 710 / height);
   diagram.style.setProperty('--print-scale', printScale);
   diagram.style.setProperty('--print-x', (1040 - width * printScale) / 2 + 'px');
@@ -539,7 +922,7 @@ function render() {
       path.setAttribute('stroke-width', '2');
       edges.append(path);
     }
-    const button = nodeElement(item, color);
+    const button = nodeElement(item, color, entry.mathValue);
     Object.assign(button.style, {
       left: x - w / 2 + 'px', top: y - h / 2 + 'px',
       width: w + 'px', height: h + 'px'
@@ -579,7 +962,7 @@ function render() {
     }
   }
   $('document').textContent = map.nodes[0].label + (dirty() ? ' •' : '');
-  $('count').textContent = map.nodes.length + (map.nodes.length === 1 ? ' node' : ' nodes');
+  updateNodeRelations();
   $('layout').value = map.layout;
   updateSearch();
   sizeDiagram();
@@ -597,7 +980,9 @@ function updateProperties() {
   $('larger').disabled = size >= maxFont;
 }
 function setProperty(key, value, includeDescendants = false) {
-  const affected = includeDescendants ? descendants(selected) : new Set([selected]);
+  const affected = key === 'tag' || (key === 'fontSize' && selectedNodes.size)
+    ? new Set(selectedNodes) : new Set([selected]);
+  if (includeDescendants) for (const id of selectedNodes) for (const descendant of descendants(id)) affected.add(descendant);
   const items = map.nodes.filter(({ id }) => affected.has(id));
   const fallback = key === 'fontSize' ? 14 : 'default';
   if (items.every((item) => (item[key] ?? fallback) === value)) return reveal();
@@ -625,26 +1010,145 @@ $('font').onchange = () => setProperty('font', $('font').value);
 $('smaller').onclick = () => setProperty('fontSize', Math.max(minFont, (current().fontSize ?? 14) - 2));
 $('larger').onclick = () => setProperty('fontSize', Math.min(maxFont, (current().fontSize ?? 14) + 2));
 function highlight() {
+  updateNodeRelations();
+  for (const action of ['siblingBack', 'siblingForward', 'edit', 'child', 'sibling', 'numberChildren']) {
+    const button = document.querySelector('[data-action="' + action + '"]');
+    button.disabled = selectedNodes.size > 1;
+  }
+  const mixedDepths = selectionSpansDepths();
+  for (const action of ['copy', 'cut', 'collapse']) {
+    document.querySelector('[data-action="' + action + '"]').disabled = mixedDepths;
+  }
   const connected = new Set();
   for (const [source, destination] of map.connectors ?? []) {
-    if (source === selected) connected.add(destination);
-    if (destination === selected) connected.add(source);
+    if (selectedNodes.has(source)) connected.add(destination);
+    if (selectedNodes.has(destination)) connected.add(source);
   }
   for (const path of $('edges').querySelectorAll('.connector')) {
-    path.classList.toggle('active-connector', path.dataset.source === selected || path.dataset.destination === selected);
+    path.classList.toggle('active-connector', selectedNodes.has(path.dataset.source) || selectedNodes.has(path.dataset.destination));
   }
   updateProperties();
   $('connect').setAttribute('aria-pressed', connectorSource !== null);
   for (const button of $('diagram').querySelectorAll('.node')) {
     const id = button.dataset.node;
-    button.classList.toggle('selected', id === selected);
+    button.classList.toggle('selected', selectedNodes.has(id));
     button.classList.toggle('connected', connected.has(id));
-    button.classList.toggle('pending', id === pending || id === connectorSource);
+    button.classList.toggle('pending', Boolean((pending && cutClipboard?.roots.includes(id)) || id === pending || connectorSource?.includes(id)));
     button.classList.toggle('match', matches.includes(id));
     button.tabIndex = id === selected ? 0 : -1;
-    button.setAttribute('aria-pressed', id === selected);
+    button.setAttribute('aria-pressed', selectedNodes.has(id));
   }
 }
+function relationKey([a,b]) { return JSON.stringify([a,b].sort()); }
+function visibleRelations() {
+  return (map.connectors??[]).filter(([a,b])=>selectedNodes.has(a)||selectedNodes.has(b));
+}
+function updateNodeRelations() {
+  const relations=visibleRelations();
+  const owner=JSON.stringify([...selectedNodes].sort());
+  if(relationSelectionOwner!==owner || relationSelectionVersion!==documentVersion) {
+    relationSelection.clear();relationSelectionOwner=owner;relationSelectionVersion=documentVersion;
+  }
+  const relatedIds=new Set(relations.map(relationKey));
+  relationSelection=new Set([...relationSelection].filter(id=>relatedIds.has(id)));
+  updateRelationActions();
+  const childCount=new Set(map.nodes.filter(node=>selectedNodes.has(node.parent)).map(node=>node.id)).size;
+  $('count').textContent=map.nodes.length+' nodes · '+childCount+' '+(childCount===1?'child':'children')+' · '+relations.length+' '+(relations.length===1?'relation':'relations');
+  $('relations-panel').hidden=!relationsVisible;
+  $('workspace').classList.toggle('show-relations',relationsVisible);
+  $('relations-toggle').setAttribute('aria-pressed',String(relationsVisible));
+  if(!relationsVisible)return;
+  const names=map.nodes.filter(node=>selectedNodes.has(node.id)).map(node=>node.label);
+  $('relations-node').textContent=names.slice(0,2).join(', ')+(names.length>2?', …':'')+(names.length>1?' ('+names.length+' selected)':'');
+  $('relations-node').title=names.join(', ');
+  const list=$('relations-list');
+  list.replaceChildren();
+  for(const [a,b,caption] of relations) {
+    const id=selectedNodes.has(a)?b:a;
+    const key=relationKey([a,b]);
+    const source=map.nodes.find(node=>node.id===(id===b?a:b));
+    const related=map.nodes.find(node=>node.id===id);
+    if(!related)continue;
+    const row=document.createElement('div');row.className='relation-row';
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=relationSelection.has(key);
+    checkbox.setAttribute('aria-label','Select relation to '+related.label);
+    checkbox.onchange=()=>{if(checkbox.checked)relationSelection.add(key);else relationSelection.delete(key);row.classList.toggle('relation-selected',checkbox.checked);updateRelationActions();};
+    row.classList.toggle('relation-selected',checkbox.checked);
+    const button=document.createElement('button');
+    button.className='related-node';
+    if(caption) { const detail=document.createElement('small');detail.className='relation-label';detail.textContent=caption;button.append(detail); }
+    const name=document.createElement('span');name.textContent=related.label;button.append(name);
+    if(names.length>1&&source){const origin=document.createElement('small');origin.textContent='From '+source.label;button.append(origin);}
+    button.onclick=()=>{
+      const ancestors=[];let parent=related.parent;
+      while(parent!==null) { const ancestor=map.nodes.find(node=>node.id===parent);if(!ancestor)break;ancestors.push(ancestor);parent=ancestor.parent; }
+      if(ancestors.some(node=>node.collapsed))commit(()=>{for(const node of ancestors)delete node.collapsed;});
+      select(id);focusNode();
+    };
+    row.append(checkbox,button);list.append(row);
+  }
+  if(!list.children.length)list.textContent=names.length>1?'No relations for these nodes.':'No relations for this node.';
+}
+function updateRelationActions() {
+  $('edit-relations').disabled=$('delete-relations').disabled=!relationSelection.size;
+  $('relations-selection').textContent=relationSelection.size?relationSelection.size+' selected':'No relations selected';
+}
+function chosenRelations() {
+  return visibleRelations().filter(pair=>relationSelection.has(relationKey(pair)));
+}
+$('connect-relations').onclick=()=>{
+  if(busy||generating)return;
+  act('connect');
+};
+$('deselect-relations').onclick=event=>{
+  event.preventDefault();
+  if(busy||generating)return;
+  relationSelection.clear();updateNodeRelations();
+};
+function updateRelationLabelOptions(newLabel) {
+  let saved=[];
+  try { const value=JSON.parse(localStorage.getItem('branch3-relation-labels')??'[]');if(Array.isArray(value))saved=value; } catch {}
+  const labels=new Set([...saved,...(map.connectors??[]).map(pair=>pair[2]),newLabel]
+    .filter(label=>typeof label==='string'&&label.trim()&&label.length<=120).map(label=>label.trim()));
+  const values=[...labels].slice(-1000);
+  try {localStorage.setItem('branch3-relation-labels',JSON.stringify(values));} catch {}
+  $('relation-label-options').replaceChildren(...values.sort((a,b)=>a.localeCompare(b)).map(value=>{
+    const option=document.createElement('option');option.value=value;return option;
+  }));
+}
+$('select-all-relations').onclick=event=>{
+  event.preventDefault();
+  if(busy||generating)return;
+  relationSelection=new Set(visibleRelations().map(relationKey));
+  updateNodeRelations();
+};
+$('delete-relations').onclick=()=>{
+  if(busy||generating||!relationSelection.size)return;
+  const chosen=new Set(chosenRelations());
+  commit(()=>{map.connectors=(map.connectors??[]).filter(pair=>!chosen.has(pair));if(!map.connectors.length)delete map.connectors;});
+  status('Selected relations deleted. '+shortcutLabel('undo')+' to undo.');
+};
+$('edit-relations').onclick=()=>{
+  if(busy||generating||!relationSelection.size)return;
+  const chosen=chosenRelations();if(!chosen.length)return;
+  const dialog=$('connector-editor'),input=$('connector-caption');
+  dialog.querySelector('h2').textContent='Edit relation label';
+  updateRelationLabelOptions();
+  const labels=new Set(chosen.map(pair=>pair[2]??''));input.value=labels.size===1?[...labels][0]:'';
+  dialog.querySelector('form').onsubmit=event=>{
+    event.preventDefault();const caption=input.value.trim();updateRelationLabelOptions(caption);dialog.close();
+    commit(()=>{for(const pair of chosen){pair.splice(2);if(caption)pair.push(caption);}});
+    status('Relation labels updated. '+shortcutLabel('undo')+' to undo.');
+  };
+  dialog.oncancel=()=>status('Relation editing canceled.');
+  dialog.onclose=()=>{if(!dialog.open)reveal();};
+  dialog.showModal();input.focus();input.select();
+};
+function toggleRelations() {
+  relationsVisible=!relationsVisible;
+  updateNodeRelations();
+}
+$('close-relations').onclick=toggleRelations;
 function updateSearch(reset = false) {
   const query = $('search').value.trim().toLocaleLowerCase();
   const colorQuery = query.startsWith(':') ? query.slice(1).trim() : null;
@@ -675,10 +1179,56 @@ function reveal(focus = true) {
   button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (focus) button.focus({ preventScroll: true });
 }
-function select(id, focus = true) {
+function nodeDepth(id) {
+  let item = map.nodes.find(node => node.id === id);
+  let depth = 0;
+  while (item.parent !== null) {
+    depth++;
+    item = map.nodes.find(node => node.id === item.parent);
+  }
+  return depth;
+}
+function selectionSpansDepths() {
+  return selectedNodes.size > 1 && [...selectedNodes].some(id => nodeDepth(id) !== nodeDepth(selected));
+}
+function selectionOrder(depth) {
+  const ordered = [];
+  function visit(item) {
+    if (!positions.has(item.id)) return;
+    if (depth === undefined || nodeDepth(item.id) === depth) ordered.push(item);
+    for (const child of children(item.id)) visit(child);
+  }
+  visit(map.nodes[0]);
+  return ordered;
+}
+function select(id, focus = true, extend = false) {
+  const anchor = map.nodes.find(node => node.id === selectionAnchor);
+  if (extend && anchor && positions.has(anchor.id)) {
+    const depth = nodeDepth(id);
+    const ordered = selectionOrder(nodeDepth(anchor.id) === depth ? depth : undefined);
+    const from = ordered.findIndex(node => node.id === selectionAnchor);
+    const to = ordered.findIndex(node => node.id === id);
+    selectedNodes = new Set(ordered.slice(Math.min(from,to), Math.max(from,to)+1).map(node => node.id));
+  } else {
+    selectedNodes = new Set([id]);
+    selectionAnchor = id;
+  }
   selected = id;
   updateSearch();
   reveal(focus);
+}
+function toggleNodeSelection(id) {
+  if (selectedNodes.has(id)) {
+    if (selectedNodes.size === 1) return;
+    selectedNodes.delete(id);
+    if (selected === id) selected = [...selectedNodes].at(-1);
+    if (selectionAnchor === id) selectionAnchor = selected;
+  } else {
+    selectedNodes.add(id);
+    selected = id;
+  }
+  updateSearch();
+  reveal();
 }
 function findNext(step) {
   if (!matches.length) return;
@@ -790,7 +1340,7 @@ for (const name of ['dragover', 'drop']) $('image-drop').addEventListener(name, 
   if (name === 'drop' && event.dataTransfer.files[0]) prepareImage(event.dataTransfer.files[0]);
 });
 $('editor').addEventListener('paste', (event) => {
-  if (editorType !== 'image' || event.target.matches('input:not([type="file"]), textarea, [contenteditable]')) return;
+  if (editorTab !== 'image' || event.target.matches('input:not([type="file"]), textarea, [contenteditable]')) return;
   const items = Array.from(event.clipboardData?.items ?? []);
   const image = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
   if (!image) return;
@@ -805,8 +1355,59 @@ function validImage(image) {
   if (!match || match[1].length % 4) return false;
   return match[1].length / 4 * 3 - (match[1].endsWith('==') ? 2 : match[1].endsWith('=') ? 1 : 0) <= imageByteLimit;
 }
-const editorTypes = [...nodeTypes, 'ai'];
-let editorType = 'simple';
+let fileDraft;
+let fileImporting = false;
+let fileExtracting = false;
+async function importDocument(source) {
+  if (fileImporting) return;
+  fileImporting = true;
+  $('editor').querySelector('form').inert = true;
+  $('file-message').textContent = 'Copying file…';
+  try {
+    const imported = await window.branch.importFile(source, file);
+    if (imported) {
+      fileDraft = imported;
+      $('extract-document').checked = !$('extract-document').disabled && /\.(pdf|pptx?)$/i.test(imported.name);
+      if (imported.rootLabel) $('label').value=imported.rootLabel.slice(0,120);
+      else if (!$('label').value.trim()) $('label').value = imported.name.slice(0,120);
+    }
+    $('file-message').textContent = fileDraft?.name ?? 'Choose a file to import.';
+  } catch (error) {
+    $('file-message').textContent = 'Could not import the file. Choose a valid Branch, PDF, Word, Excel, or PowerPoint document.';
+  } finally {
+    fileImporting = false;
+    $('editor').querySelector('form').inert = false;
+  }
+}
+$('choose-import').onclick = () => importDocument();
+function droppedDocument(event) {
+  return Array.from(event.dataTransfer?.files ?? []).find(file => /\.(pdf|docx?|xlsx?|pptx?|branch)$/i.test(file.name));
+}
+$('file-drop').onkeydown = (event) => {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); importDocument(); }
+};
+document.addEventListener('dragover', (event) => {
+  if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return;
+  event.preventDefault();
+});
+document.addEventListener('drop', (event) => {
+  if (!event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  const file = droppedDocument(event);
+  if (!file) return;
+  if (document.querySelector('dialog[open]')) {
+    if (!$('editor').open || editorTab !== 'file' || fileImporting || generating) return;
+  } else {
+    if (busy || doodling) return;
+    edit('file');
+    if (!$('editor').open) return;
+  }
+  selectEditorType('file');
+  importDocument(window.branch.filePath(file));
+});
+const editorTabs = ['simple', 'rich', 'symbol', 'file', 'video', 'image', 'math', 'links', 'ai'];
+let editorTab = 'simple';
+let contentType = 'simple';
 let videoPreparing = false;
 let aiConfigured = false;
 let generating = false;
@@ -814,29 +1415,17 @@ function updateAIControls() {
   const topic = $('ai-topic');
   topic.placeholder = aiConfigured ? 'Enter a topic' : 'set the AI key from settings panel first.';
   topic.disabled = !aiConfigured;
-  $('apply-node').disabled = editorType === 'ai' && !aiConfigured;
+  $('apply-node').disabled = editorTab === 'ai' && !aiConfigured;
 }
 window.branch.hasAIKey().then((available) => {
   aiConfigured = available;
   updateAIControls();
 }).catch(() => updateAIControls());
 
-function selectedAIMode() {
-  return $('ai-mode-options').querySelector('input:checked').value;
-}
-function updateAIMode() {
-  const editing = selectedAIMode() === 'editor';
-  $('ai-topic-label').textContent = editing ? 'Edit instructions' : 'Topic';
-  $('ai-mode-description').textContent = editing
-    ? 'Edit the current tree. Instructions, subtree text, symbols, and colors are sent to OpenAI.'
-    : 'Generate a fresh tree from the topic. Only the topic is sent to OpenAI. All existing descendants are replaced.';
-}
-$('ai-mode-options').onchange = updateAIMode;
-async function generateChildren(parent, dialog, replaceChildren) {
+async function generateChildren(parent, dialog) {
   const topic = $('ai-topic').value.trim();
-  const mode = selectedAIMode();
   if (!topic || generating) return;
-  if (mode === 'generator' && topic.length > 120) {
+  if (topic.length > 120) {
     $('ai-note').textContent = 'Use a topic of 120 characters or fewer for the node name.';
     return;
   }
@@ -850,32 +1439,20 @@ async function generateChildren(parent, dialog, replaceChildren) {
   try {
     const removed = descendants(parent.id);
     removed.delete(parent.id);
-    const previous = new Map(map.nodes.filter(({ id }) => removed.has(id)).map(item => [item.id, item]));
-    const automaticColors = ['green', 'amber', 'violet', 'rose'];
-    const topBranches = children(map.nodes[0].id);
-    function displayedColor(item) {
-      if (item.tag && item.tag !== 'default') return item.tag;
-      if (item.parent === null) return 'default';
-      let branch = item;
-      while (branch.parent !== map.nodes[0].id) {
-        branch = map.nodes.find(({ id }) => id === branch.parent);
-      }
-      return automaticColors[topBranches.indexOf(branch) % automaticColors.length];
+    let context;
+    if ($('ai-context').value === 'tree') {
+      const { root, nodes, connectors } = querySnapshot();
+      context = { root, nodes, connectors, target: parent.id };
     }
-    const serialize = (item) => ({
-      id: item.id, label: item.label, type: nodeType(item),
-      tag: item.tag ?? 'default', displayedColor: displayedColor(item),
-      body: item.rich ?? null, symbol: item.symbol ?? null, mediaUrl: item.video?.url ?? null,
-      children: children(item.id).map(serialize)
-    });
-    const context = { root: { id: parent.id, label: parent.label }, nodes: children(parent.id).map(serialize), count: removed.size };
-    const branches = await window.branch.generateTree(topic, 500 - map.nodes.length + removed.size, mode === 'editor' ? context : undefined, mode);
+    const branches = await window.branch.generateTree(
+      topic, 500 - map.nodes.length + removed.size, context, 'generator', $('ai-depth').value
+    );
     const generated = [];
+    const unavailableImages=[];
+    const downloadedImages=new Map();
+    const usedImages=new Set();
     for (const branch of branches) {
-      const original = previous.get(branch.id);
-      const item = original ? structuredClone(original) : node(crypto.randomUUID(), parent.id, branch.label);
-      item.label = branch.label;
-      item.parent = parent.id;
+      const item = node(crypto.randomUUID(), parent.id, branch.label);
       item.type = branch.type;
       if (branch.sources?.length) item.sources = branch.sources;
       else delete item.sources;
@@ -897,9 +1474,21 @@ async function generateChildren(parent, dialog, replaceChildren) {
       } else if (branch.type === 'video' && branch.mediaUrl) {
         throw new Error('The AI returned an unsupported video link.');
       } else if (branch.type === 'image' && branch.mediaUrl) {
-        const remote = await window.branch.fetchImage(branch.mediaUrl);
-        item.image = await compressNodeImage(new Blob([remote.bytes], { type: remote.type }));
-        item.type = 'image';
+        $('ai-progress').textContent='Loading image: '+branch.label;
+        try {
+          const key=JSON.stringify([branch.mediaUrl,branch.sources??[],branch.label]);
+          if(!downloadedImages.has(key))downloadedImages.set(key,window.branch.fetchImage(branch.mediaUrl,branch.sources??[],branch.label)
+            .then(async remote=>({image:await compressNodeImage(new Blob([remote.bytes], { type: remote.type })),source:remote.source,url:remote.url})));
+          const loaded=await downloadedImages.get(key);
+          if(usedImages.has(loaded.image.data))throw Error('Duplicate image returned for another node.');
+          usedImages.add(loaded.image.data);
+          item.image=loaded.image;
+          item.sources=[...new Set([loaded.source,loaded.url,...(item.sources??[])].filter(url=>typeof url==='string'&&url.length<=2000))].slice(0,10);
+          item.type = 'image';
+        }catch(error){
+          unavailableImages.push(branch.label);
+          item.type='rich';item.rich=error.message.includes('Duplicate image')?'A distinct image could not be verified. Open the source link to view it.':'Image unavailable. Open the source link to view it.';
+        }
       }
       generated.push(item);
     }
@@ -907,21 +1496,18 @@ async function generateChildren(parent, dialog, replaceChildren) {
       if (branch.parent !== null) generated[i].parent = generated[branch.parent].id;
     });
     commit(() => {
-      if (mode === 'generator') parent.label = topic;
+      parent.label = topic;
       parent.aiTopic = topic;
-      parent.aiMode = mode;
+      parent.aiMode = 'generator';
       delete parent.collapsed;
       pending = null;
       connectorSource = null;
-      const retained = new Set(generated.map(({ id }) => id));
-      const deleted = new Set([...removed].filter(id => !retained.has(id)));
-      removeNodes(deleted);
-      map.nodes = map.nodes.filter(({ id }) => !removed.has(id));
+      removeNodes(removed);
       map.nodes.push(...generated);
     });
     dialog.close();
     reveal();
-    status('Updated subtree with ' + generated.length + ' nodes. ' + shortcutLabel('undo') + ' to undo.');
+    status('Updated subtree with ' + generated.length + ' nodes. '+(unavailableImages.length?unavailableImages.length+' image(s) unavailable; source links preserved. ':'') + shortcutLabel('undo') + ' to undo.');
   } catch (error) {
     $('ai-note').textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
   } finally {
@@ -932,8 +1518,9 @@ async function generateChildren(parent, dialog, replaceChildren) {
   }
 }
 function selectEditorType(type) {
-  editorType = type;
-  for (const name of editorTypes) {
+  editorTab = type;
+  if (nodeTypes.includes(type)) contentType = type;
+  for (const name of editorTabs) {
     const active = name === type;
     $(name + '-fields').hidden = !active;
     const tab = $(name + '-node-tab');
@@ -941,16 +1528,19 @@ function selectEditorType(type) {
     tab.tabIndex = active ? 0 : -1;
   }
   $('editor').classList.toggle('rich-editor', type === 'rich');
+  $('editor').classList.toggle('file-editor', type === 'file');
   $('node-name-field').hidden = type === 'ai';
   $('label').disabled = type === 'ai';
+  $('label').required = contentType !== 'math';
   $('ai-topic').required = type === 'ai';
+  $('video-url').disabled = type !== 'video';
   updateAIControls();
 }
-for (const [index, type] of editorTypes.entries()) {
+for (const [index, type] of editorTabs.entries()) {
   const tab = $(type + '-node-tab');
   tab.onclick = () => selectEditorType(type);
   tab.onkeydown = (event) => {
-    const tabs = $('ai-node-tab').hidden ? nodeTypes : editorTypes;
+    const tabs = $('ai-node-tab').hidden ? editorTabs.slice(0, -1) : editorTabs;
     let next;
     if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
     if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
@@ -963,10 +1553,17 @@ for (const [index, type] of editorTypes.entries()) {
   };
 }
 function edit(kind) {
+  if (kind !== 'parent' && selectedNodes.size > 1) return status(kind === 'edit' ? 'Select one node to edit.' : 'Select one node to create a node.');
   const dialog = $('editor');
   const existing = current();
+  const parentTargets = kind==='parent' ? [...selectedNodes] : [];
   if (kind !== 'edit' && map.nodes.length >= 500) return status('This map has reached the 500-node limit.');
   const editing = kind === 'edit';
+  fileDraft = editing ? existing.fileImport : undefined;
+  $('file-message').textContent = fileDraft?.name ?? 'Choose a file to import.';
+  const initialExtract = fileDraft?.extract ?? /\.(pdf|pptx?)$/i.test(fileDraft?.name ?? '');
+  $('extract-document').checked = initialExtract;
+  $('extract-document').disabled = kind==='parent';
   imageRequest++;
   imageLoading = false;
   $('video-url').value = editing ? existing.video?.url ?? '' : '';
@@ -975,18 +1572,16 @@ function edit(kind) {
   $('image-file').value = '';
   $('image-message').textContent = '';
   showImageDraft();
-  $('ai-node-tab').hidden = kind === 'sibling';
-  const replaceChildren = editing || existing.aiTopic !== undefined;
-  $('ai-mode-options').querySelector('[value="' + (existing.aiMode ?? 'generator') + '"]').checked = true;
-  updateAIMode();
+  $('ai-node-tab').hidden = kind === 'sibling' || kind==='parent';
   $('ai-topic').value = existing.aiTopic ?? (editing ? existing.label : '');
-  $('ai-replace-note').hidden = !replaceChildren || !children(existing.id).length;
+  $('ai-replace-note').hidden = !children(existing.id).length;
+  $('ai-context').value = 'topic';
   $('ai-note').textContent = '';
-  dialog.oncancel = (event) => { if (generating || videoPreparing) event.preventDefault(); };
+  dialog.oncancel = (event) => { if (generating || videoPreparing || fileImporting || fileExtracting) event.preventDefault(); };
   const initialType = editing
     ? nodeType(existing)
     : nodeTypes.includes(kind) ? kind : 'simple';
-  $('editor-title').textContent = editing ? 'Edit node' : kind === 'sibling' ? 'Add sibling' : 'Add child';
+  $('editor-title').textContent = editing ? 'Edit node' : kind==='parent' ? 'Add parent' : kind === 'sibling' ? 'Add sibling' : 'Add child';
   $('symbol-search').value = '';
   filterSymbols();
   const choice = (editing && existing.symbol) || 'star';
@@ -994,15 +1589,43 @@ function edit(kind) {
   $('symbol-color').value = (editing && existing.symbolColor) || 'default';
   $('symbol-color').onchange();
   selectEditorType(initialType);
+  $('math-operator').value = editing ? existing.operator ?? '+' : '+';
+  const previousSources = editing ? existing.sources ?? [] : [];
+  const linksInput = $('node-links');
+  linksInput.value = previousSources.join('\n');
+  const initialLinks = linksInput.value;
+  $('links-error').textContent = '';
+  linksInput.oninput = () => { $('links-error').textContent = ''; };
   $('rich-body').innerHTML = kind === 'edit' ? existing.rich ?? '' : '';
   $('rich-error').textContent = '';
   $('label').value = kind === 'edit' ? existing.label : '';
   dialog.onclose = () => { if (!dialog.open) reveal(); };
   dialog.querySelector('form').onsubmit = async (event) => {
     event.preventDefault();
-    if (generating || videoPreparing) return;
-    if (editorType === 'ai') {
-      if (aiConfigured) generateChildren(existing, dialog, replaceChildren);
+    if (generating || videoPreparing || fileImporting || fileExtracting) return;
+    if (editorTab === 'ai') {
+      if (aiConfigured) generateChildren(existing, dialog);
+      return;
+    }
+    const editorType = contentType;
+    const sources = linksInput.value === initialLinks
+      ? previousSources
+      : linksInput.value.split('\n').map(url => url.trim()).filter(Boolean);
+    const sourcesChanged = sources.length !== previousSources.length ||
+      sources.some((url, index) => url !== previousSources[index]);
+    if (sourcesChanged && (sources.length > 10 || sources.some(url =>
+      !previousSources.includes(url) &&
+      (url.length > 2000 || !/^https?:\/\//.test(url) || !URL.canParse(url))))) {
+      selectEditorType('links');
+      $('links-error').textContent = sources.length > 10
+        ? 'Enter up to 10 source URLs.'
+        : 'Enter valid HTTP or HTTPS URLs of up to 2,000 characters.';
+      linksInput.focus();
+      return;
+    }
+    if (editorType === 'file' && !fileDraft) {
+      selectEditorType('file');
+      $('file-message').textContent = 'Choose a file first.';
       return;
     }
     if (imageLoading || (editorType === 'image' && !imageDraft)) {
@@ -1010,7 +1633,9 @@ function edit(kind) {
       $('image-message').textContent = imageLoading ? 'Wait for the image to finish preparing.' : 'Choose an image first.';
       return;
     }
-    const label = $('label').value.trim();
+    const operator = editorType === 'math' ? $('math-operator').value : undefined;
+    const name = $('label').value.trim();
+    const label = editing && operator && name === existing.operator ? operator : name || operator;
     if (!label) { $('label').focus(); return; }
     const body = sanitizeRich($('rich-body').innerHTML);
     if (body.length > richLimit) {
@@ -1027,6 +1652,7 @@ function edit(kind) {
     if (editorType === 'video') {
       const parsed = parseVideo($('video-url').value.trim());
       if (!parsed) {
+        selectEditorType('video');
         $('video-message').textContent = 'Enter a valid YouTube or Vimeo video URL.';
         return;
       }
@@ -1035,23 +1661,86 @@ function edit(kind) {
         dialog.querySelector('form').inert = true;
         $('video-message').textContent = 'Loading preview…';
         try { video = await window.branch.videoPreview(parsed.url); }
-        catch { $('video-message').textContent = 'Could not load this video.'; return; }
+        catch { selectEditorType('video'); $('video-message').textContent = 'Could not load this video.'; return; }
         finally { videoPreparing = false; dialog.querySelector('form').inert = false; }
       }
+    }
+    let extraction;
+    let branchImport;
+    if (editorType === 'file' && (editorTab !== 'links' || !editing || initialType !== 'file' ||
+        fileDraft !== existing.fileImport || $('extract-document').checked !== initialExtract)) {
+      const extract=kind!=='parent' && $('extract-document').checked;
+      if (extract) {
+        fileExtracting=true;
+        dialog.querySelector('form').inert=true;
+        $('ai-progress').hidden=false;
+        $('ai-progress').textContent=fileDraft.file.endsWith('.branch')?'Importing Branch tree…':'Analyzing document…';
+        const unsubscribe=window.branch.onExtractionProgress(message => {
+          $('ai-progress').textContent=message;
+        });
+        try {
+          const replacing=editing?descendants(existing.id).size-1:0;
+          if(fileDraft.file.endsWith('.branch')) {
+            const opened=await window.branch.readImportedMap(fileDraft.file,file);
+            const importedMap=parse(opened.content);
+            if(map.nodes.length+(editing?0:1)-replacing+importedMap.nodes.length-1>500)throw Error('Importing would exceed the 500-node limit.');
+            if((map.doodles??[]).reduce((sum,stroke)=>sum+stroke.points.length,0)+
+              (importedMap.doodles??[]).reduce((sum,stroke)=>sum+stroke.points.length,0)>inkPointLimit)throw Error('Importing would exceed the drawing limit.');
+            await window.branch.transferImports(importedMap.nodes.filter(node=>node.fileImport).map(node=>node.fileImport),opened.file,file);
+            branchImport=importedMap;
+          } else {
+            extraction=await window.branch.extractImport(fileDraft.file,500-map.nodes.length-(editing?0:1)+replacing, file);
+          }
+          if (extraction && !Array.isArray(extraction.nodes)) throw Error('Invalid extraction result.');
+        } catch (error) {
+          selectEditorType('file');
+          $('file-message').textContent=error.message.replace(/^Error invoking remote method '[^']+': Error: /,'');
+          return;
+        } finally {
+          unsubscribe();
+          fileExtracting=false;
+          dialog.querySelector('form').inert=false;
+          $('ai-progress').hidden=true;
+        }
+      }
+      fileDraft={...fileDraft,extract,...(extraction?{analysis:extraction.analysis}:{})};
     }
     const applyFields = (item) => {
       item.label = label;
       item.type = editorType;
+      if (operator !== undefined) item.operator = operator;
+      else delete item.operator;
       if (imageDraft) item.image = imageDraft;
       if (video) item.video = video;
+      if (fileDraft) item.fileImport = fileDraft;
       if (editorType === 'rich' || bodyChanged) item.rich = body;
       if (editorType === 'symbol' || symbolChanged) Object.assign(item, { symbol, symbolColor });
     };
     dialog.close();
-    if (!editing || label !== existing.label || editorType !== initialType || bodyChanged || symbolChanged || imageDraft !== existing.image || video !== existing.video) {
+    if (!editing || label !== existing.label || editorType !== initialType || operator !== existing.operator || bodyChanged || symbolChanged || imageDraft !== existing.image || video !== existing.video || fileDraft !== existing.fileImport || sourcesChanged) {
       commit(() => {
+        let importedRoot;
         if (editing) {
           applyFields(existing);
+          importedRoot=existing;
+        } else if(kind==='parent') {
+          pending=null;connectorSource=null;
+          const targets=map.nodes.filter(item=>parentTargets.includes(item.id));
+          const ancestry=item=>{const result=[];let id=item.parent;while(id!==null){result.push(id);id=map.nodes.find(node=>node.id===id).parent;}result.push(null);return result;};
+          const chains=targets.map(ancestry);
+          const parent=chains[0].find(id=>chains.every(chain=>chain.includes(id)));
+          const item=node(crypto.randomUUID(),parent,label);applyFields(item);
+          let index=0;
+          if(parent!==null){
+            const branches=targets.map(target=>{let branch=target;while(branch.parent!==parent)branch=map.nodes.find(node=>node.id===branch.parent);return branch.id;});
+            index=Math.min(...branches.map(id=>map.nodes.findIndex(node=>node.id===id)));
+          }
+          map.nodes.splice(index,0,item);
+          for(const target of targets)target.parent=item.id;
+          if(parent!==null)delete map.nodes.find(node=>node.id===parent).collapsed;
+          for(const node of map.nodes)node.dx=node.dy=0;
+          selected=item.id;selectedNodes=new Set([selected]);selectionAnchor=selected;
+          importedRoot=item;
         } else {
           pending = null;
           connectorSource = null;
@@ -1060,9 +1749,59 @@ function edit(kind) {
           const parent = map.nodes.find(({ id }) => id === item.parent);
           delete parent.collapsed;
           applyFields(item);
-          map.nodes.push(item);
+          if (kind === 'sibling' && existing.parent !== null) {
+            const index = map.nodes.findIndex(node => node.id === existing.id);
+            map.nodes.splice(index + 1, 0, item);
+          } else {
+            map.nodes.push(item);
+          }
+          importedRoot=item;
+        }
+        if(branchImport) {
+          const removed=descendants(importedRoot.id);
+          removed.delete(importedRoot.id);
+          removeNodes(removed);
+          const sourceRoot=branchImport.nodes[0];
+          const rootId=importedRoot.id,parentId=importedRoot.parent;
+          const ids=new Map(branchImport.nodes.map(item=>[item.id,item.id===sourceRoot.id?rootId:crypto.randomUUID()]));
+          const copiedRoot={...structuredClone(sourceRoot),id:rootId,parent:parentId,dx:0,dy:0};
+          if(!copiedRoot.fileImport)copiedRoot.fileImport=fileDraft;
+          for(const key of Object.keys(importedRoot))delete importedRoot[key];
+          Object.assign(importedRoot,copiedRoot);
+          map.nodes.push(...branchImport.nodes.slice(1).map(item=>({...structuredClone(item),id:ids.get(item.id),parent:ids.get(item.parent)})));
+          if(branchImport.connectors?.length)(map.connectors??=[]).push(...branchImport.connectors.map(([a,b,...caption])=>[ids.get(a),ids.get(b),...caption]));
+          // Imported maps carry manual offsets from their original canvas.
+          // Reflow the combined hierarchy as one map before positioning imported ink.
+          for(const item of map.nodes)item.dx=item.dy=0;
+          if(branchImport.doodles?.length) {
+            const layout=geometry(),root=layout.get(map.nodes[0].id),imported=layout.get(rootId);
+            (map.doodles??=[]).push(...branchImport.doodles.map(stroke=>({...stroke,
+              points:stroke.points.map(([x,y])=>[x+imported.x-root.x,y+imported.y-root.y])})));
+          }
+        }
+        if (sourcesChanged) {
+          if (sources.length) importedRoot.sources = sources;
+          else delete importedRoot.sources;
+        }
+        if (extraction) {
+          const removed=descendants(importedRoot.id);
+          removed.delete(importedRoot.id);
+          removeNodes(removed);
+          delete importedRoot.collapsed;
+          const ids=extraction.nodes.map(()=>crypto.randomUUID());
+          map.nodes.push(...extraction.nodes.map((branch,i) => {
+            const item=node(ids[i],branch.parent===null?importedRoot.id:ids[branch.parent],branch.label);
+            if (branch.body) {
+              const text=document.createElement('div');
+              text.textContent=branch.body;
+              item.type='rich';
+              item.rich=text.innerHTML.replace(/\n/g,'<br>');
+            }
+            return item;
+          }));
         }
       });
+      if(branchImport)fit();
     }
     reveal();
   };
@@ -1071,8 +1810,98 @@ function edit(kind) {
   $('label').select();
 }
 $('cancel-edit').onclick = () => $('editor').close();
-document.addEventListener('paste', (event) => {
-  if (document.querySelector('dialog[open]') || busy || generating || doodling ||
+async function copyTree(cut) {
+  if (selectionSpansDepths()) return status('Select nodes at the same level to cut or copy branches.');
+  const roots = map.nodes.filter(item => {
+    if (!selectedNodes.has(item.id)) return false;
+    let ancestor = item.parent;
+    while (ancestor !== null) {
+      if (selectedNodes.has(ancestor)) return false;
+      ancestor = map.nodes.find(node => node.id === ancestor).parent;
+    }
+    return true;
+  }).map(item => item.id);
+  if (cut && roots.includes(map.nodes[0].id)) return status('Choose nodes below the root to cut.');
+  const ids = new Set();
+  for (const root of roots) for (const id of descendants(root)) ids.add(id);
+  const nodes = map.nodes.filter(item => ids.has(item.id)).map(item => ({
+    ...structuredClone(item), parent: roots.includes(item.id) ? null : item.parent
+  }));
+  const token = crypto.randomUUID();
+  const payload = { branch3Clipboard: 1, nodes, roots, originMap: file,
+    connectors: (map.connectors ?? []).filter(([a,b]) => ids.has(a) && ids.has(b)),
+    cutToken: cut ? token : null };
+  try {
+    await window.branch.copySubtree(JSON.stringify(payload));
+    cutClipboard = cut ? { token, roots, version: documentVersion } : null;
+    pending = cut ? roots[0] : null;
+    highlight();
+    status(cut ? 'Select a destination and paste to move this subtree. Esc cancels.' : 'Subtree copied. Select a destination and paste.');
+  } catch { status('Could not copy the subtree.'); }
+}
+function pasteTree(payload) {
+  let copied;
+  let roots;
+  if (Array.isArray(payload.roots)) {
+    roots = payload.roots;
+    if (!roots.length || new Set(roots).size !== roots.length || !Array.isArray(payload.nodes) ||
+        !roots.every(id => payload.nodes.some(node => node.id === id && node.parent === null))) throw Error('Invalid clipboard roots.');
+    const virtual = crypto.randomUUID();
+    copied = parse(JSON.stringify({version:1,layout:map.layout,
+      nodes:[node(virtual,null,'Clipboard'), ...payload.nodes.map(item => ({
+        ...item, parent: item.parent === null ? virtual : item.parent
+      }))],connectors:payload.connectors}), 501);
+    copied.nodes = copied.nodes.slice(1).map(item => ({...item,parent:item.parent===virtual?null:item.parent}));
+    if (copied.nodes.filter(item=>item.parent===null).length!==roots.length) throw Error('Invalid roots.');
+  } else {
+    copied = parse(JSON.stringify({version:1,layout:map.layout,nodes:payload.nodes,connectors:payload.connectors}));
+    roots = [copied.nodes[0].id];
+  }
+  const destination = selected;
+  const moving = cutClipboard && payload.cutToken === cutClipboard.token &&
+    cutClipboard.version === documentVersion && pending === cutClipboard.roots[0];
+  if (moving) {
+    if (cutClipboard.roots.some(id => !map.nodes.some(node=>node.id===id))) return status('The cut nodes are no longer available. Copy them again.');
+    if (cutClipboard.roots.some(id => descendants(id).has(destination))) return status('Choose a destination outside the cut subtree.');
+    commit(() => {
+      const movingRoots = cutClipboard.roots;
+      const items = movingRoots.map(id=>map.nodes.find(node=>node.id===id));
+      for (const item of items) {
+        item.parent = destination;
+        item.dx = item.dy = 0;
+      }
+      map.nodes = [...map.nodes.filter(node=>!movingRoots.includes(node.id)), ...items];
+      delete current().collapsed;
+      selected = movingRoots[0];
+      selectedNodes = new Set(movingRoots);
+      selectionAnchor = selected;
+      pending = null;
+      cutClipboard = null;
+    });
+    status('Subtree moved.');
+  } else {
+    if (map.nodes.length + copied.nodes.length > 500) return status('Pasting would exceed the 500-node limit.');
+    const ids = new Map(copied.nodes.map(item => [item.id, crypto.randomUUID()]));
+    const nodes = copied.nodes.map(item => ({...item, id: ids.get(item.id),
+      parent: item.parent === null ? destination : ids.get(item.parent)}));
+    for (const item of nodes) if (roots.some(id => ids.get(id) === item.id)) item.dx = item.dy = 0;
+    commit(() => {
+      delete current().collapsed;
+      map.nodes.push(...nodes);
+      if (copied.connectors?.length) (map.connectors ??= []).push(...copied.connectors.map(([a,b,...caption]) =>
+        [ids.get(a),ids.get(b),...caption]));
+      selected = ids.get(roots[0]);
+      selectedNodes = new Set(roots.map(id=>ids.get(id)));
+      selectionAnchor = selected;
+      pending = null;
+      cutClipboard = null;
+    });
+    status('Subtree pasted.');
+  }
+  reveal();
+}
+document.addEventListener('paste', async (event) => {
+  if (document.querySelector('dialog[open]') || busy || generating || doodling || groupMemberPick ||
       event.target.closest('input, textarea, [contenteditable]')) return;
   const clipboard = event.clipboardData;
   if (!clipboard) return;
@@ -1080,6 +1909,26 @@ document.addEventListener('paste', (event) => {
     item.kind === 'file' && item.type.startsWith('image/')
   )?.getAsFile();
   const text = clipboard.getData('text/plain').trim();
+  if (text.startsWith('{')) {
+    try {
+      const payload = JSON.parse(text);
+      if (payload.branch3Clipboard === 1) {
+        event.preventDefault();
+        try {
+          const pasteVersion=documentVersion;
+          const pasteDestination=selected;
+          const references=(payload.nodes??[]).filter(node=>node.fileImport).map(node=>node.fileImport);
+          if(references.length) await window.branch.transferImports(references,payload.originMap ?? null,file);
+          if(pasteVersion!==documentVersion||pasteDestination!==selected) {
+            status('The destination changed while copying attachments. Paste again to continue.');
+            return;
+          }
+          pasteTree(payload);
+        } catch { status('The clipboard does not contain a valid Branch3 subtree.'); }
+        return;
+      }
+    } catch {}
+  }
   const video = text ? parseVideo(text) : null;
   if (!picture && !text) return;
   event.preventDefault();
@@ -1125,21 +1974,35 @@ function sameConnector(pair, a, b) {
   return (pair[0] === a && pair[1] === b) || (pair[0] === b && pair[1] === a);
 }
 function finishConnector() {
-  if (connectorSource === selected) return status('Choose a different destination node. Esc cancels.');
-  const existing = (map.connectors ?? []).findIndex((pair) => sameConnector(pair, connectorSource, selected));
-  if (existing >= 0) {
-    commit(() => {
-      map.connectors.splice(existing, 1);
-      if (!map.connectors.length) delete map.connectors;
-      connectorSource = null;
-    });
-    status('Nodes disconnected. ' + shortcutLabel('undo') + ' to undo.');
-    reveal();
-    return;
+  const sources = (connectorSource ?? []).filter(id => map.nodes.some(item=>item.id===id));
+  const destinations = [...selectedNodes].filter(id => map.nodes.some(item=>item.id===id));
+  if (!sources.length || !destinations.length) return status('Select destination nodes. Esc cancels.');
+  if (destinations.some(id=>sources.includes(id))) {
+    return status('Source and destination selections must not overlap. Choose different destination nodes. Esc cancels.');
   }
-  const source = connectorSource;
-  const destination = selected;
+  const pairs=sources.flatMap(source=>destinations.map(destination=>[source,destination]));
+  const additions=pairs.filter(([source,destination])=>!(map.connectors??[]).some(pair=>sameConnector(pair,source,destination)));
+  const apply = (caption = '') => {
+    commit(() => {
+      for(const [source,destination] of pairs) {
+        const existing=(map.connectors??[]).findIndex(pair=>sameConnector(pair,source,destination));
+        if(existing>=0)map.connectors.splice(existing,1);
+        else {
+          const pair=[source,destination];
+          if(caption)pair.push(caption);
+          (map.connectors??=[]).push(pair);
+        }
+      }
+      if(!map.connectors?.length)delete map.connectors;
+      connectorSource=null;
+    });
+    status('Connections updated. ' + shortcutLabel('undo') + ' to undo.');
+    reveal();
+  };
+  if(!additions.length) { apply(); return; }
   const dialog = $('connector-editor');
+  dialog.querySelector('h2').textContent='Connector caption';
+  updateRelationLabelOptions();
   const input = $('connector-caption');
   input.value = '';
   connectorSource = null;
@@ -1147,14 +2010,9 @@ function finishConnector() {
   dialog.querySelector('form').onsubmit = (event) => {
     event.preventDefault();
     const caption = input.value.trim();
+    updateRelationLabelOptions(caption);
     dialog.close();
-    commit(() => {
-      const pair = [source, destination];
-      if (caption) pair.push(caption);
-      (map.connectors ??= []).push(pair);
-    });
-    status('Nodes connected. ' + shortcutLabel('undo') + ' to undo.');
-    reveal();
+    apply(caption);
   };
   dialog.oncancel = () => status('Connector canceled.');
   dialog.onclose = () => { if (!dialog.open) reveal(); };
@@ -1165,9 +2023,17 @@ $('cancel-connector').onclick = () => {
   $('connector-editor').close();
   status('Connector canceled.');
 };
+function removeMarkedNodes(documentMap, removed) {
+  if (!documentMap.marks) return;
+  documentMap.marks = documentMap.marks.map(mark => ({
+    ...mark, ids: mark.ids.filter(id => !removed.has(id))
+  })).filter(mark => mark.ids.length);
+  if (!documentMap.marks.length) delete documentMap.marks;
+}
 function removeNodes(removed) {
   if (!removed.size) return;
   map.nodes = map.nodes.filter(({ id }) => !removed.has(id));
+  removeMarkedNodes(map, removed);
   if (map.connectors) {
     map.connectors = map.connectors.filter(([a, b]) => !removed.has(a) && !removed.has(b));
     if (!map.connectors.length) delete map.connectors;
@@ -1193,8 +2059,229 @@ function collapseToLevel(level) {
   reveal();
   status('Showing ' + level + (level === 1 ? ' level.' : ' levels.'));
 }
+function openChildNumbering() {
+  if (selectedNodes.size !== 1) return status('Select one parent node to set child numbering.');
+  const item = current();
+  const dialog = $('numbering-dialog');
+  const field = $('child-numbering');
+  field.value = item.childNumbering ?? '';
+  const notice = $('numbering-notice');
+  const hasChildren = children(item.id).length > 0;
+  field.onchange = () => { notice.hidden = hasChildren || !field.value; };
+  field.onchange();
+  dialog.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    const system = field.value;
+    if ((item.childNumbering ?? '') !== system) {
+      commit(() => {
+        if (system) item.childNumbering = system;
+        else delete item.childNumbering;
+      });
+    }
+    dialog.close();
+    reveal();
+    if (system && !hasChildren) status(notice.textContent);
+  };
+  dialog.showModal();
+}
+$('cancel-numbering').onclick = () => $('numbering-dialog').close();
+const markDialog = $('mark-dialog');
+const markLabel = $('mark-label');
+const markColor = $('mark-color');
+function setMarkColor(palette, color) {
+  palette.dataset.color = color;
+  for (const swatch of palette.children) {
+    swatch.setAttribute('aria-pressed', String(swatch.dataset.color === color));
+  }
+}
+function populateMarkColors(palette) {
+  for (const [color, [name, fill, border]] of Object.entries(tags)) {
+    if (color === 'default') continue;
+    const swatch = document.createElement('button');
+    swatch.type = 'button';
+    swatch.dataset.color = color;
+    swatch.title = name;
+    swatch.setAttribute('aria-label', name);
+    swatch.style.setProperty('--swatch', fill);
+    swatch.style.setProperty('--swatch-border', border);
+    swatch.onclick = () => setMarkColor(palette, color);
+    palette.append(swatch);
+  }
+}
+populateMarkColors(markColor);
+function deleteMark(mark) {
+  commit(() => {
+    map.marks = map.marks.filter(item => item !== mark);
+    if (!map.marks.length) delete map.marks;
+  });
+}
+$('cancel-mark').onclick = () => markDialog.close();
+function openMarkDialog() {
+  if (!selectedNodes.size) return status('Select at least one node to mark.');
+  const ids = [...selectedNodes];
+  const existing = map.marks?.find(mark => mark.ids.length === ids.length && mark.ids.every(id => selectedNodes.has(id)));
+  if (!existing && (map.marks?.length ?? 0) >= 500) return status('This map already has 500 marks.');
+  markLabel.value = existing?.label ?? '';
+  setMarkColor(markColor, existing?.color ?? 'gray');
+  const remove = $('remove-mark');
+  remove.hidden = !existing;
+  remove.onclick = () => {
+    deleteMark(existing);
+    markDialog.close();
+    reveal();
+  };
+  markDialog.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    const label = markLabel.value.trim();
+    if (!label) return markLabel.focus();
+    const color = markColor.dataset.color;
+    if (!existing || existing.label !== label || existing.color !== color) {
+      commit(() => {
+        if (existing) Object.assign(existing, { label, color });
+        else (map.marks ??= []).push({ ids, label, color });
+      });
+    }
+    markDialog.close();
+    reveal();
+  };
+  markDialog.showModal();
+  markLabel.select();
+}
+const groupsDialog = $('groups-dialog');
+let groupMemberPick;
+function finishGroupMemberPick(confirm) {
+  const pick = groupMemberPick;
+  const additions = confirm ? [...selectedNodes].filter(id => !pick.mark.ids.includes(id) && positions.has(id)) : [];
+  groupMemberPick = undefined;
+  for (const control of pick.controls) control.inert = false;
+  const sameMap = map === pick.map && map.marks?.includes(pick.mark);
+  if (map === pick.map) {
+    ({ selected, selectedNodes, selectionAnchor } = pick.selection);
+    updateSearch();
+    reveal();
+  }
+  if (!sameMap) return;
+  if (additions.length) {
+    commit(() => pick.mark.ids.push(...additions));
+    pick.renderMembers();
+  }
+  $('groups-status').textContent = confirm
+    ? additions.length ? additions.length + (additions.length === 1 ? ' member added.' : ' members added.') : 'No new members selected.'
+    : 'Adding members canceled.';
+  status($('groups-status').textContent);
+  groupsDialog.showModal();
+  pick.button.focus();
+}
+function renderGroups() {
+  const marks = map.marks ?? [];
+  const nodeNames = new Map(map.nodes.map(({ id, label }) => [id, label]));
+  $('groups-empty').hidden = Boolean(marks.length);
+  $('groups-list').replaceChildren(...marks.map((mark, index) => {
+    const form = document.createElement('form');
+    form.className = 'group-editor';
+    form.method = 'dialog';
+    const heading = document.createElement('h3');
+    heading.textContent = mark.label;
+    const members = document.createElement('section');
+    members.className = 'group-members';
+    members.setAttribute('aria-label', 'Group members');
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.textContent = 'Add member';
+    function renderMembers() {
+      const chips = mark.ids.map(id => {
+        const name = nodeNames.get(id);
+        const chip = document.createElement('span');
+        chip.className = 'group-member-chip';
+        const removeMember = document.createElement('button');
+        removeMember.type = 'button';
+        removeMember.textContent = '×';
+        removeMember.setAttribute('aria-label', 'Remove ' + name + ' from group');
+        removeMember.disabled = mark.ids.length === 1;
+        if (removeMember.disabled) chip.title = 'Use Delete group to remove the last member.';
+        removeMember.onclick = () => {
+          commit(() => { mark.ids = mark.ids.filter(memberId => memberId !== id); });
+          renderMembers();
+          add.focus();
+          $('groups-status').textContent = name + ' removed from group.';
+        };
+        chip.append(name, removeMember);
+        return chip;
+      });
+      members.replaceChildren(...chips, add);
+    }
+    add.onclick = () => {
+      if (doodling) toggleDoodle(false);
+      const controls = [...document.querySelectorAll('header, #map-tools, .map-navigation')].filter(control => !control.inert);
+      for (const control of controls) control.inert = true;
+      groupMemberPick = { mark, map, renderMembers, button: add,
+        controls, selection: { selected, selectedNodes, selectionAnchor } };
+      groupsDialog.close();
+      selectedNodes = new Set();
+      updateSearch();
+      reveal();
+      status('Select nodes for ' + mark.label + '. ' + modifier + '-click to add to the selection. Enter confirms. Esc cancels.');
+    };
+    renderMembers();
+    const label = document.createElement('input');
+    label.id = 'group-label-' + index;
+    label.maxLength = 120;
+    label.required = true;
+    label.value = mark.label;
+    const labelCaption = document.createElement('label');
+    labelCaption.htmlFor = label.id;
+    labelCaption.textContent = 'Label';
+    const color = document.createElement('div');
+    color.className = 'mark-palette';
+    color.setAttribute('role', 'group');
+    color.setAttribute('aria-label', 'Colour');
+    populateMarkColors(color);
+    setMarkColor(color, mark.color);
+    const colorCaption = document.createElement('span');
+    colorCaption.textContent = 'Colour';
+    const actions = document.createElement('div');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = 'Delete group';
+    remove.onclick = () => {
+      deleteMark(mark);
+      form.remove();
+      $('groups-empty').hidden = Boolean(map.marks?.length);
+      groupsDialog.querySelector('button').focus();
+      $('groups-status').textContent = 'Group deleted. ' + shortcutLabel('undo') + ' to undo.';
+    };
+    const save = document.createElement('button');
+    save.textContent = 'Save changes';
+    save.className = 'dark';
+    actions.append(remove, save);
+    form.onsubmit = event => {
+      event.preventDefault();
+      const text = label.value.trim();
+      if (!text) return label.focus();
+      if (mark.label !== text || mark.color !== color.dataset.color) {
+        commit(() => Object.assign(mark, { label: text, color: color.dataset.color }));
+      }
+      heading.textContent = label.value = text;
+      $('groups-status').textContent = 'Group updated.';
+    };
+    form.append(heading, members, labelCaption, label, colorCaption, color, actions);
+    return form;
+  }));
+}
+function openGroups() {
+  $('groups-status').textContent = '';
+  renderGroups();
+  groupsDialog.showModal();
+}
 function act(action) {
+  if (action === 'groups') return openGroups();
+  if (action === 'mark') return openMarkDialog();
+  if (action === 'numberChildren') return openChildNumbering();
+  if(action==='relations')return toggleRelations();
+  if(action==='aiQuery') return openAIQuery();
+  if (action === 'copy' || action === 'cut') return copyTree(action === 'cut');
   if (action === 'siblingBack' || action === 'siblingForward') {
+    if (selectedNodes.size > 1) return status('Select one node to change sibling order.');
     const item = current();
     if (item.parent === null) return status('The root has no siblings.');
     const siblings = children(item.parent);
@@ -1214,25 +2301,29 @@ function act(action) {
   if (['level1', 'level2', 'level3'].includes(action)) return collapseToLevel(Number(action.at(-1)));
   if (action === 'doodle') return toggleDoodle(!doodling);
   if (action === 'collapse') {
-    const item = current();
-    if (!children(item.id).length && !item.collapsed) return status('This node has no children.');
+    if (selectionSpansDepths()) return status('Select nodes at the same level to collapse or expand branches.');
+    const branches = map.nodes.filter(item => selectedNodes.has(item.id) && (item.collapsed || children(item.id).length));
+    if (!branches.length) return status('The selection has no children.');
+    const collapse = branches.some(item => !item.collapsed);
     commit(() => {
-      if (item.collapsed) delete item.collapsed;
-      else item.collapsed = true;
+      for (const item of branches) {
+        if (collapse) item.collapsed = true;
+        else delete item.collapsed;
+      }
     });
     reveal();
-    status(item.collapsed ? 'Children collapsed.' : 'Children expanded.');
+    status(collapse ? 'Children collapsed.' : 'Children expanded.');
     return;
   }
   if (action === 'connect') {
     pending = null;
-    connectorSource = selected;
+    connectorSource = [...selectedNodes];
     highlight();
     reveal();
-    status('Select a destination, then press ' + shortcutLabel('confirmConnector') + '. Esc cancels.');
+    status('Connecting ' + connectorSource.length + ' source node(s). Select destination node(s), then press ' + shortcutLabel('confirmConnector') + '. Esc cancels.');
     return;
   }
-  if (['child', 'sibling', 'edit', 'rich', 'symbol'].includes(action)) return edit(action);
+  if (['child', 'parent', 'sibling', 'edit', 'rich', 'symbol'].includes(action)) return edit(action);
   if (action === 'splice') {
     const item = current();
     if (item.parent === null) return status('Select a node below the root to splice.');
@@ -1254,10 +2345,15 @@ function act(action) {
     return;
   }
   if (action === 'delete') {
-    if (current().parent === null) return status('The central node stays in the map.');
-    const removed = descendants(selected);
+    if (selectedNodes.has(map.nodes[0].id)) return status('The central node stays in the map. Remove it from the selection to delete these nodes.');
+    const removed = new Set();
+    for (const id of selectedNodes) for (const descendant of descendants(id)) removed.add(descendant);
+    let parent = current().parent;
+    while (removed.has(parent)) parent = map.nodes.find(node => node.id === parent).parent;
     commit(() => {
-      selected = current().parent;
+      selected = parent;
+      selectedNodes = new Set([parent]);
+      selectionAnchor = parent;
       removeNodes(removed);
       pending = null;
       connectorSource = null;
@@ -1265,36 +2361,25 @@ function act(action) {
     status('Branch deleted. ' + shortcutLabel('undo') + ' to undo.');
     reveal();
   }
-  if (action === 'attach') {
-    if (!pending) {
-      if (current().parent === null) return status('Select a branch to reattach.');
-      connectorSource = null;
-      pending = selected;
-      highlight();
-      status('Select a new parent, then press ' + shortcutLabel('attach') + ' or ' + shortcutLabel('confirmReattach') + '. Esc cancels.');
-      return;
-    }
-    if (descendants(pending).has(selected)) return status('Choose a parent outside the moving branch. Esc cancels.');
-    commit(() => {
-      const item = map.nodes.find(({ id }) => id === pending);
-      item.parent = selected;
-      delete current().collapsed;
-      item.dx = item.dy = 0;
-      selected = pending;
-      pending = null;
-      connectorSource = null;
-    });
-    status('Branch reattached.');
-    reveal();
-  }
+
 }
 function navigate(key, move) {
   const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   const [dx, dy] = directions[key];
   if (move) {
     commit(() => {
-      current().dx = Math.max(-10000, Math.min(10000, current().dx + dx * 20));
-      current().dy = Math.max(-10000, Math.min(10000, current().dy + dy * 20));
+      for (const item of map.nodes.filter(node => selectedNodes.has(node.id))) {
+        // Ancestor offsets already move selected descendants.
+        let parent = item.parent;
+        let inherited = false;
+        while (parent !== null) {
+          if (selectedNodes.has(parent)) { inherited = true; break; }
+          parent = map.nodes.find(node => node.id === parent).parent;
+        }
+        if (inherited) continue;
+        item.dx = Math.max(-10000, Math.min(10000, item.dx + dx * 20));
+        item.dy = Math.max(-10000, Math.min(10000, item.dy + dy * 20));
+      }
     });
     reveal();
     return;
@@ -1311,7 +2396,7 @@ function navigate(key, move) {
   }
   if (nearest) select(nearest);
 }
-function parse(content) {
+function parse(content, maxNodes = 500) {
   const data = JSON.parse(content);
   const validVideo = (video) => video && typeof video.url === 'string' && Boolean(parseVideo(video.url)) &&
     (video.thumbnail === undefined || (typeof video.thumbnail === 'string' && video.thumbnail.length <= 200023 &&
@@ -1327,21 +2412,27 @@ function parse(content) {
     (item.fontSize === undefined || (Number.isInteger(item.fontSize) && item.fontSize >= minFont && item.fontSize <= maxFont)) &&
     (item.sources === undefined || (Array.isArray(item.sources) && item.sources.length <= 10 &&
       item.sources.every(url => typeof url === 'string' && url.length <= 2000 && /^https?:\/\//.test(url)))) &&
+    (item.fileImport === undefined || (item.fileImport && typeof item.fileImport.name === 'string' &&
+      item.fileImport.name.length <= 255 && typeof item.fileImport.file === 'string' &&
+      /^[a-f0-9-]+\.(pdf|docx?|xlsx?|pptx?|branch)$/.test(item.fileImport.file))) &&
+    (nodeType(item) !== 'file' || item.fileImport !== undefined) &&
     (item.video === undefined || validVideo(item.video)) &&
     (nodeType(item) !== 'video' || item.video !== undefined) &&
     (item.image === undefined || validImage(item.image)) &&
     (nodeType(item) !== 'image' || item.image !== undefined) &&
     (item.type === undefined || nodeTypes.includes(item.type)) &&
+    (item.type === 'math' ? mathOperators.includes(item.operator) : item.operator === undefined) &&
     (nodeType(item) !== 'symbol' || item.symbol !== undefined) &&
     (item.symbol === undefined || (typeof item.symbol === 'string' && Object.hasOwn(symbols, item.symbol))) &&
     (item.symbolColor === undefined || (item.symbol !== undefined && typeof item.symbolColor === 'string' && Object.hasOwn(symbolColors, item.symbolColor))) &&
-    (item.rich === undefined || (typeof item.rich === 'string' && item.rich.length <= richLimit));
+    (item.rich === undefined || (typeof item.rich === 'string' && item.rich.length <= richLimit)) &&
+    (item.childNumbering === undefined || numberingSystems.includes(item.childNumbering));
   if (data?.version !== 1 || !layouts.includes(data.layout) || !Array.isArray(data.nodes) ||
-      !data.nodes.length || data.nodes.length > 500 || !data.nodes.every(validNode) || data.nodes[0].parent !== null) {
+      !data.nodes.length || data.nodes.length > maxNodes || !data.nodes.every(validNode) || data.nodes[0].parent !== null) {
     throw new Error('This file is not a supported Branch map.');
   }
-  const nodes = data.nodes.map(({ id, parent, label, dx, dy, tag, font, fontSize, rich, collapsed, symbol, symbolColor, type, aiTopic, aiMode, image, video, sources }) => ({
-    id, parent, label, dx, dy, tag, font, fontSize, type, aiTopic, aiMode, image, video, sources, symbol, symbolColor, collapsed: collapsed || undefined, rich: rich === undefined ? undefined : sanitizeRich(rich)
+  const nodes = data.nodes.map(({ id, parent, label, dx, dy, tag, font, fontSize, rich, collapsed, symbol, symbolColor, type, aiTopic, aiMode, image, video, sources, fileImport, childNumbering, operator }) => ({
+    id, parent, label, dx, dy, tag, font, fontSize, type, aiTopic, aiMode, image, video, sources, fileImport, symbol, symbolColor, childNumbering, operator, collapsed: collapsed || undefined, rich: rich === undefined ? undefined : sanitizeRich(rich)
   }));
   if (nodes.some(({ rich }) => rich?.length > richLimit)) throw new Error('A rich-text node exceeds the size limit.');
   const byId = new Map(nodes.map((item) => [item.id, item]));
@@ -1356,6 +2447,37 @@ function parse(content) {
     if (cursor !== nodes[0]) throw new Error('The map contains a disconnected branch or a loop.');
   }
   const result = { layout: data.layout, nodes };
+  if (data.marks !== undefined) {
+    if (!Array.isArray(data.marks) || data.marks.length > 500 ||
+        !data.marks.every(mark => mark && Array.isArray(mark.ids) && mark.ids.length &&
+          mark.ids.length <= nodes.length && new Set(mark.ids).size === mark.ids.length &&
+          mark.ids.every(id => byId.has(id)) && typeof mark.label === 'string' &&
+          mark.label.trim() && mark.label.length <= 120 && typeof mark.color === 'string' &&
+          mark.color !== 'default' && Object.hasOwn(symbolColors, mark.color))) throw Error('Invalid map marks.');
+    if (data.marks.length) result.marks = data.marks.map(({ ids, label, color }) => ({ ids, label, color }));
+  }
+  if (data.view !== undefined) {
+    const view = data.view;
+    if (!view || !Number.isFinite(view.zoom) || view.zoom < 0.01 || view.zoom > 2 ||
+        ![view.x,view.y].every(value => Number.isFinite(value) && value >= 0 && value <= 100000000)) {
+      throw Error('Invalid saved canvas position.');
+    }
+    result.view = {zoom:view.zoom,x:view.x,y:view.y};
+  }
+  if(data.queryDescription!==undefined) {
+    if(typeof data.queryDescription!=='string'||data.queryDescription.length>12000)throw Error('Invalid document description.');
+    result.queryDescription=data.queryDescription;
+  }
+  if (data.queryHistory !== undefined) {
+    const history = data.queryHistory;
+    if (!Array.isArray(history) || history.length % 2 || JSON.stringify(history).length > 2000000 ||
+        history.some((message, index) => {
+          const user = index % 2 === 0;
+          return !message || message.role !== (user ? 'user' : 'assistant') ||
+            typeof message.text !== 'string' || !message.text.trim() || message.text.length > (user ? 2000 : 12000);
+        })) throw Error('Invalid AI Query conversation.');
+    result.queryHistory = history.map(({ role, text }) => ({ role, text }));
+  }
   if (data.connectors !== undefined) {
     if (!Array.isArray(data.connectors)) throw new Error('The map has invalid connectors.');
     const seen = new Set();
@@ -1386,7 +2508,24 @@ function parse(content) {
 function discardOkay() {
   return !dirty() || window.confirm('Discard unsaved changes to this map?');
 }
-function replace(next, nextFile) {
+const navigationStack = [];
+const forwardNavigationStack = [];
+function updateNavigationButtons() {
+  const linked=map.nodes.some(item=>nodeType(item)==='file' && item.fileImport?.file.endsWith('.branch'));
+  $('back-map').closest('nav').hidden=!(linked || navigationStack.length || forwardNavigationStack.length);
+  $('back-map').disabled = !navigationStack.length;
+  $('forward-map').disabled = !forwardNavigationStack.length;
+}
+function captureNavigation() {
+  rememberView(false);
+  return {map:structuredClone(map),file,clean,selected,selection:[...selectedNodes],
+    anchor:selectionAnchor,undo:structuredClone(undo),redo:structuredClone(redo)};
+}
+function replace(next, nextFile, keepNavigation = false) {
+  if (!keepNavigation) { navigationStack.length = 0; forwardNavigationStack.length = 0; }
+  updateNavigationButtons();
+  clearTimeout(viewSaveTimer);
+  restoringView = true;
   documentVersion++;
   clearTimeout(autosaveTimer);
   toggleDoodle(false);
@@ -1394,15 +2533,68 @@ function replace(next, nextFile) {
   file = nextFile;
   clean = JSON.stringify(map);
   selected = map.nodes[0].id;
+  selectedNodes = new Set([selected]);
+  selectionAnchor = selected;
   pending = null;
   connectorSource = null;
   undo = [];
   redo = [];
   $('search').value = '';
+  const view = map.view;
+  if (view) scale = view.zoom;
   render();
-  fit();
-  reveal();
+  if (view) {
+    $('viewport').scrollTo(view.x,view.y);
+    $('diagram').querySelector('[data-node="' + CSS.escape(selected) + '"]')?.focus({preventScroll:true});
+  } else {
+    fit();
+    reveal();
+  }
+  restoringView = false;
+  clean = JSON.stringify(map);
+
 }
+async function openLinkedMap(importFile) {
+  if (busy) return;
+  busy = true;
+  await autosaveInFlight;
+  try {
+    const opened = await window.branch.readImportedMap(importFile, file);
+    const next = parse(opened.content);
+    navigationStack.push(captureNavigation());
+    forwardNavigationStack.length=0;
+    replace(next, opened.file, true);
+    await window.branch.rememberOpened(opened.file);
+    status('Linked map opened. Use Back to return.');
+  } catch(error) { status(error.message); }
+  finally { busy=false; if(dirty())scheduleAutosave(); }
+}
+async function navigateLinkedMap(direction) {
+  const source=direction==='back'?navigationStack:forwardNavigationStack;
+  const destination=direction==='back'?forwardNavigationStack:navigationStack;
+  if (busy || !source.length) return;
+  busy=true;
+  await autosaveInFlight;
+  try {
+    const next=source[source.length-1];
+    await window.branch.activateNavigation(next.file);
+    destination.push(captureNavigation());
+    source.pop();
+    replace(next.map,next.file,true);
+    clean=next.clean;
+    selected=next.selected;
+    selectedNodes=new Set(next.selection);
+    selectionAnchor=next.anchor;
+    undo=next.undo; redo=next.redo;
+    render();
+    status(direction==='back'?'Returned to previous map.':'Opened next map.');
+  } catch(error) { status(error.message); }
+  finally { busy=false; if(dirty())scheduleAutosave(); }
+}
+function backToMap() { return navigateLinkedMap('back'); }
+function forwardToMap() { return navigateLinkedMap('forward'); }
+$('back-map').onclick=backToMap;
+$('forward-map').onclick=forwardToMap;
 let saveToastTimer;
 function showSaveToast() {
   const toast = $('save-toast');
@@ -1414,7 +2606,7 @@ function showSaveToast() {
     toast.textContent = '';
   }, 3000);
 }
-async function fileAction(action) {
+async function fileAction(action, recentFile) {
   if (busy) return;
   busy = true;
   await autosaveInFlight;
@@ -1424,15 +2616,17 @@ async function fileAction(action) {
       edit('edit');
       status('New map.');
     }
-    if (action === 'open' && discardOkay()) {
-      const opened = await window.branch.open();
+    if ((action === 'open' || action === 'open-recent') && discardOkay()) {
+      const opened = action === 'open-recent' ? await window.branch.openRecent(recentFile) : await window.branch.open();
       if (opened) {
         replace(parse(opened.content), opened.file);
+        $('recents-dialog').close();
         status('Map opened.');
         await window.branch.rememberOpened(opened.file);
       }
     }
     if (action === 'save' || action === 'save-as') {
+      rememberView(false);
       const snapshot = JSON.stringify(map);
       const saved = await window.branch.save(JSON.stringify({ version: 1, ...map }, null, 2), file, action === 'save-as');
       if (saved) {
@@ -1445,18 +2639,81 @@ async function fileAction(action) {
     }
     if (action === 'pdf' && await window.branch.pdf(map.nodes[0].label)) status('PDF exported.');
   } catch (error) {
+    if (action === 'open-recent') $('recents-message').textContent = 'Could not open this map. It may have moved, been deleted, or contain invalid data.';
     status(error.message);
   } finally {
     busy = false;
     if (dirty()) scheduleAutosave();
   }
 }
+let recentMaps = [];
+function filterRecentMaps() {
+  const query = $('recents-search').value.trim().toLocaleLowerCase();
+  const terms = query.split(/\s+/);
+  const matching = recentMaps.filter(file => terms.every(term => file.toLocaleLowerCase().includes(term)));
+  $('recent-list').replaceChildren();
+  for (const file of matching) {
+    const button = document.createElement('button');
+    button.className = 'recent-map';
+    const name = document.createElement('strong');
+    name.textContent = file.split(/[\\/]/).at(-1);
+    const location = document.createElement('span');
+    location.textContent = file;
+    button.append(name, location);
+    button.onclick = () => fileAction('open-recent', file);
+    $('recent-list').append(button);
+  }
+  $('recents-message').textContent = !recentMaps.length ? 'No recent maps yet.' :
+    !matching.length ? 'No matching maps.' :
+    query ? matching.length + ' of ' + recentMaps.length + ' recent maps' : '';
+}
+$('recents-search').oninput = filterRecentMaps;
+$('recents-search').onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    $('recent-list').querySelector('button')?.click();
+  }
+};
+$('recents').onclick = async () => {
+  if (busy || document.querySelector('dialog[open]')) return;
+  recentMaps = [];
+  $('recents-search').value = '';
+  $('recent-list').replaceChildren();
+  $('recents-message').textContent = 'Loading recent maps…';
+  $('recents-dialog').showModal();
+  $('recents-search').focus();
+  try {
+    recentMaps = await window.branch.recents();
+    filterRecentMaps();
+  } catch {
+    $('recents-message').textContent = 'Could not load recent maps.';
+  }
+};
 for (const action of ['new', 'open', 'save', 'save-as', 'pdf']) $(action).onclick = () => fileAction(action);
 document.querySelectorAll('[data-action]').forEach((button) => {
   button.onclick = () => act(button.dataset.action);
 });
+let multiClickNode = null;
 $('diagram').onclick = (event) => {
   if (doodling) return;
+  if (groupMemberPick) {
+    const target = event.target.closest('[data-node]');
+    if (target) {
+      if (selectedNodes.size && (mac ? event.metaKey : event.ctrlKey)) toggleNodeSelection(target.dataset.node);
+      else select(target.dataset.node, true, event.shiftKey && selectedNodes.size > 0);
+    }
+    return;
+  }
+  const imported = event.target.closest('[data-import-file]');
+  if (imported) {
+    select(imported.closest('[data-node]').dataset.node);
+    if(imported.dataset.importFile.endsWith('.branch')) {
+      openLinkedMap(imported.dataset.importFile);
+      return;
+    }
+    window.branch.openImport(imported.dataset.importFile, file).catch(() => status('Could not open the imported file. It may be missing or no app is assigned.'));
+    return;
+  }
   const source = event.target.closest('[data-source-url]');
   if (source) {
     select(source.closest('[data-node]').dataset.node);
@@ -1470,10 +2727,18 @@ $('diagram').onclick = (event) => {
     return;
   }
   const button = event.target.closest('[data-node]');
-  if (button) select(button.dataset.node);
+  if (button) {
+    if (event.detail < 2) multiClickNode = selectedNodes.size > 1 ? button.dataset.node : null;
+    if (mac ? event.metaKey : event.ctrlKey) toggleNodeSelection(button.dataset.node);
+    else select(button.dataset.node, true, event.shiftKey);
+  }
 };
 $('diagram').ondblclick = (event) => {
-  if (doodling) return;
+  if (doodling || groupMemberPick) return;
+  if (multiClickNode === event.target.closest('[data-node]')?.dataset.node) {
+    multiClickNode = null;
+    return status('Select one node to edit.');
+  }
   if (event.target.closest('[data-node]')) edit('edit');
 };
 function relayout() {
@@ -1520,7 +2785,27 @@ function zoom(factor) {
 $('minus').onclick = () => zoom(1 / 1.2);
 $('plus').onclick = () => zoom(1.2);
 const viewport = $('viewport');
-viewport.addEventListener('wheel', cancelFocusAnimation, { passive: true });
+viewport.addEventListener('scroll', scheduleViewSave, {passive:true});
+viewport.addEventListener('wheel', (event) => {
+  cancelFocusAnimation();
+  zoomTarget = undefined;
+  // Chromium delivers desktop trackpad pinches as Control-modified wheel events.
+  if (!event.ctrlKey) return;
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+  const nextScale = Math.min(2, Math.max(0.01, scale * Math.exp(-event.deltaY * unit / 100)));
+  if (nextScale === scale) return;
+  const bounds = viewport.getBoundingClientRect();
+  // The diagram starts half a viewport from the scrollable area's top-left.
+  const x = event.clientX - bounds.left - viewport.clientWidth / 2;
+  const y = event.clientY - bounds.top - viewport.clientHeight / 2;
+  const ratio = nextScale / scale;
+  const left = (viewport.scrollLeft + x) * ratio - x;
+  const top = (viewport.scrollTop + y) * ratio - y;
+  scale = nextScale;
+  sizeDiagram();
+  viewport.scrollTo(left, top);
+}, { passive: false });
 viewport.addEventListener('pointerdown', cancelFocusAnimation);
 function inkPath(stroke) {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -1739,11 +3024,23 @@ new ResizeObserver(() => {
   }
 }).observe(viewport);
 window.addEventListener('beforeunload', (event) => {
+  rememberView(false);
   if (dirty()) {
     event.preventDefault();
     event.returnValue = false;
   }
 });
+const sidebarToggle = $('sidebar-toggle');
+const sidebar = $('map-tools');
+sidebarToggle.onclick = () => {
+  const collapsed = sidebar.hidden = !sidebar.hidden;
+  sidebar.parentElement.classList.toggle('sidebar-collapsed', collapsed);
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  sidebarToggle.setAttribute('aria-label', label);
+  sidebarToggle.title = label;
+  sidebarToggle.textContent = collapsed ? '›' : '‹';
+};
 $('undo-action').onclick = () => restore(undo, redo);
 $('redo-action').onclick = () => restore(redo, undo);
 $('open-about').onclick = () => $('about').showModal();
@@ -1781,9 +3078,19 @@ document.addEventListener('keydown', (event) => {
     cancelFocusAnimation();
     zoomTarget = undefined;
   }
-  if ($('about').open || zoomDialog.open || $('settings').open || $('editor').open || $('connector-editor').open || event.isComposing) return;
+  if ($('recents-dialog').open || $('query-dialog').open || $('about').open || zoomDialog.open || $('settings').open || $('editor').open || $('connector-editor').open || $('numbering-dialog').open || markDialog.open || groupsDialog.open || event.isComposing) return;
+  if (groupMemberPick) {
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault();
+      if (!event.repeat) finishGroupMemberPick(event.key === 'Enter');
+      return;
+    }
+    if (!event.key.startsWith('Arrow') || event.ctrlKey || event.metaKey || event.altKey) return;
+  }
   const is = (action) => matchesShortcut(event, action);
   const globalActions = {
+    copy: () => copyTree(false),
+    cut: () => copyTree(true),
     find: () => { $('search').focus(); $('search').select(); },
     undo: () => restore(undo, redo),
     redo: () => restore(redo, undo),
@@ -1796,7 +3103,7 @@ document.addEventListener('keydown', (event) => {
   };
   const editingText = event.target.matches('input, textarea, [contenteditable]');
   const globalAction = (!editingText || event.ctrlKey || event.metaKey)
-    ? Object.keys(globalActions).find(is) : undefined;
+    ? Object.keys(globalActions).find(action => !(editingText && ['copy', 'cut'].includes(action)) && is(action)) : undefined;
   if (globalAction) {
     event.preventDefault();
     globalActions[globalAction]();
@@ -1821,7 +3128,7 @@ document.addEventListener('keydown', (event) => {
     pending = null;
     connectorSource = null;
     highlight();
-    status(wasConnecting ? 'Connector canceled.' : 'Reattach canceled.');
+    status(wasConnecting ? 'Connector canceled.' : 'Cut canceled.');
     return;
   }
   if (event.target.matches('input, select, textarea, [contenteditable]')) return;
@@ -1832,17 +3139,20 @@ document.addEventListener('keydown', (event) => {
     if (!event.repeat) openZoomEntry();
     return;
   }
-  if (pending && is('confirmReattach') && !event.target.matches('button:not(.node)')) {
-    event.preventDefault();
-    if (!event.repeat) act('attach');
-    return;
-  }
   if (connectorSource && is('confirmConnector')) {
     event.preventDefault();
     if (!event.repeat) finishConnector();
     return;
   }
-  const action = ['child', 'sibling', 'rich', 'edit', 'delete', 'splice', 'attach', 'connect', 'collapse', 'symbol', 'doodle', 'level1', 'level2', 'level3', 'focus', 'siblingBack', 'siblingForward'].find(is);
+  if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && event.key.startsWith('Arrow')) {
+    event.preventDefault();
+    const siblings = selectionOrder(nodeDepth(selected));
+    const step = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1;
+    const next = siblings[siblings.findIndex(node => node.id === selected) + step];
+    if (next) select(next.id, true, true);
+    return;
+  }
+  const action = ['child', 'parent', 'sibling', 'rich', 'edit', 'delete', 'splice', 'copy', 'cut', 'connect', 'collapse', 'numberChildren', 'mark', 'groups', 'symbol', 'doodle', 'level1', 'level2', 'level3', 'focus', 'siblingBack', 'siblingForward', 'aiQuery', 'relations'].find(is);
   if (action) {
     event.preventDefault();
     if (!event.repeat) act(action);
@@ -1862,6 +3172,7 @@ async function restoreLastMap() {
     if (opened && !dirty()) {
       replace(parse(opened.content), opened.file);
       status('Last map reopened.');
+      await window.branch.rememberOpened(opened.file);
     }
   } catch {
     status('Last map could not be reopened.');

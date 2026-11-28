@@ -1,9 +1,12 @@
 const shortcutNames = {
-  child: 'Add child', sibling: 'Add sibling', rich: 'Add rich text', symbol: 'Add symbol node', edit: 'Edit node',
+  parent: 'Add parent', child: 'Add child', sibling: 'Add sibling', rich: 'Add rich text', symbol: 'Add symbol node', edit: 'Edit node',
+  aiQuery: 'AI Query', relations: 'Toggle node relations',
+  mark: 'Mark selection',
+  groups: 'Groups',
   focus: 'Focus selected node',
   zoomTo: 'Zoom to percentage', zoomIn: 'Zoom in', zoomOut: 'Zoom out',
   level1: 'Show root level', level2: 'Show through children', level3: 'Show through grandchildren',
-  doodle: 'Doodle', collapse: 'Collapse or expand', connect: 'Connect nodes', attach: 'Reattach',
+  doodle: 'Doodle', collapse: 'Collapse or expand', numberChildren: 'Number children', connect: 'Connect nodes', copy: 'Copy branch', cut: 'Cut branch',
   siblingBack: 'Move before sibling', siblingForward: 'Move after sibling',
   splice: 'Splice node', delete: 'Delete branch', fit: 'Fit to view', find: 'Find nodes', undo: 'Undo',
   redo: 'Redo', save: 'Save map', saveAs: 'Save as', open: 'Open map', new: 'New map'
@@ -26,7 +29,7 @@ function bindingConflict(bindings) {
   const used = new Map();
   for (const [action, keys] of Object.entries(bindings)) {
     // These bindings are used in search or while choosing a connector destination.
-    if (['nextMatch', 'previousMatch', 'confirmConnector', 'confirmReattach'].includes(action)) continue;
+    if (['nextMatch', 'previousMatch', 'confirmConnector'].includes(action)) continue;
     for (const key of keys) {
       const normalized = normalizedBinding(key);
       if (used.has(normalized)) return [used.get(normalized), action];

@@ -74,6 +74,7 @@ A `.branch` file is a UTF-8 JSON document containing one mind map. The current f
 | `rich` | No | Rich-text body as an HTML fragment, up to 3,000 UTF-16 code units before and after sanitization. An empty body is allowed. |
 | `symbol` | For active symbol nodes | Symbol catalog ID, such as `star`, `check`, or `target`. The full list is defined by `symbols` in [app.js](app.js). |
 | `symbolColor` | No | Requires a `symbol`. IDs are `default`, `green`, `blue`, `amber`, `rose`, `violet`, `teal`, or `gray`. Omit for automatic color. |
+| `childNumbering` | No | `roman`, `arabic`, or `letter`. The parent sets the numbering format for its direct children. Their positions in the sibling order determine the displayed prefixes. |
 | `tag` | No | Node color tag. IDs are `default`, `green`, `amber`, `blue`, `rose`, `violet`, `teal`, or `gray`. Omit for automatic branch coloring. |
 | `font` | No | Font family ID. Options are `default`, `arial`, `georgia`, `verdana`, `times`, or `courier`. |
 | `fontSize` | No | Integer from 12 to 32 pixels. Defaults to 14. |
@@ -101,4 +102,31 @@ Branch connects consecutive points with straight segments and renders a single-p
 
 ## App-local state
 
-Keyboard preferences, night mode, and the last-opened file path live in separate local app settings. The map stores the tree, layout, styling, collapse state, connectors, and doodles. Selection, viewport position, zoom, and undo history are session state.
+Keyboard preferences, night mode, and the last-opened file path live in separate local app settings. The map stores the tree, layout, styling, collapse state, connectors, and doodles. Selection and undo history are session state.
+
+File Import nodes use `type: "file"` and `fileImport: {name, file}`. The file field is a managed filename in the `imports` folder beside the .branch document. The document file itself is stored outside the .branch JSON.
+
+File Import metadata may also include `extract` (boolean) and `analysis` (the analysis run folder name under imports). Extracted content is stored as ordinary child nodes, so it remains visible without rerunning analysis.
+
+The optional top-level `queryDescription` string stores the editable AI Query document description, up to 12,000 UTF-16 code units.
+
+The optional top-level `queryHistory` array stores complete AI Query exchanges in order. Each entry contains `role` and `text`. Entries alternate between `user` and `assistant`, starting with `user`. User messages can contain up to 2,000 UTF-16 code units and assistant messages up to 12,000. The serialized array can contain up to 2,000,000 code units.
+
+The optional top-level `view` object stores `zoom` (0.01–2), `x`, and `y` (nonnegative canvas scroll offsets in pixels). Files without it open with fit-to-view.
+
+### Imported Branch maps
+
+`fileImport.file` also accepts a managed `.branch` filename. With extraction disabled, a file node uses the imported root text as its default label and opens the map internally. Back and Forward navigation use session history and are not serialized. With extraction enabled, the imported root becomes the new child, IDs are remapped, and its descendants, node properties, connectors, and drawings are copied into the current document. This operation does not use AI.
+
+Linked maps are copied into the current document’s `imports` folder. Attachments belonging to a linked map are stored in an `imports` folder beside that copied map (for example, `imports/imports/`). Move the main `.branch` and its entire `imports` folder together.
+
+### Graph interpretation rules
+
+1. **Hierarchy:** a child is a member or part of its parent, as appropriate to the map. This membership extends through all ancestors.
+2. **Relations:** connectors express associations between nodes, optionally qualified by their caption. An uncaptioned connector has no specific relationship label. Connectors do not change hierarchy.
+
+Queries combine these rules. If Italia belongs to European, a `sekolah` connection from a person to Italia is evidence of study in a European country. The result remains the person; neither Italia nor European becomes part of that person selection. This does not create extra stored connectors or imply that a child inherits every connector of its parent.
+
+Negative relationship queries use the complement of recorded matches within the requested entity category. For example, people who never graduated from European countries are interpreted as people with no recorded `sekolah` connector to European or any descendant country. This describes missing matches in the document, rather than asserting facts beyond its contents. Supported filters are evaluated locally after AI planning.
+
+AI Query arithmetic tools read numeric labels from the current graph and compute maximum, minimum, or average locally. Values may belong to the result entity, an ancestor, or a directly connected node under a specified numeric category. Each entity contributes once; missing values are reported, multiple distinct values require clarification, and tied extrema retain every matching entity. Calculations do not add fields to the Branch document; their displayed answers are retained in ordinary query conversation history.

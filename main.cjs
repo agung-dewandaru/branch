@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, clipboard } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -55,45 +55,147 @@ ipcMain.handle('play-video', ({ sender }, value) => {
   player.loadURL(embed, { httpReferrer: 'https://branch3.app/' });
 });
 
-ipcMain.handle('fetch-image', async (_event, value) => {
-  let url = new URL(value);
-  const { lookup } = require('node:dns/promises');
-  const { isIP } = require('node:net');
-  for (let redirect = 0; redirect < 5; redirect++) {
-    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Unsupported image URL.');
-    const addresses = await lookup(url.hostname, { all: true });
-    if (!addresses.length || addresses.some(({ address }) => {
-      if (isIP(address) === 6) return true;
-      const [a,b] = address.split('.').map(Number);
-      return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
-    })) throw new Error('Image URL must be publicly accessible.');
-    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
-    if ([301,302,303,307,308].includes(response.status)) {
-      url = new URL(response.headers.get('location'), url);
-      continue;
-    }
-    const type = response.headers.get('content-type')?.split(';')[0];
-    if (!response.ok || !['image/png','image/jpeg','image/webp','image/gif','image/bmp'].includes(type)) {
-      throw new Error('The image link did not return an image file.');
-    }
-    const chunks = [];
-    let length = 0;
-    for await (const chunk of response.body) {
-      length += chunk.length;
-      if (length > 10000000) throw new Error('The source image exceeds 10 MB.');
-      chunks.push(chunk);
-    }
-    return { bytes: Buffer.concat(chunks), type };
-  }
-  throw new Error('Too many image redirects.');
-});
+ipcMain.handle('fetch-image', (_event,value,sources,label) => require('./remote-image.cjs').fetchImage(value,sources,{label:typeof label==='string'?label.slice(0,200):''}));
 ipcMain.handle('open-source', async (_event, value) => {
   const url = new URL(value);
   if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid source URL.');
   await shell.openExternal(url.href);
 });
+ipcMain.handle('copy-subtree', (_event, text) => {
+  if (typeof text !== 'string' || text.length > 40000000) throw new Error('The subtree is too large to copy.');
+  clipboard.writeText(text);
+});
+const importExtensions = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'branch'];
+const legacyImportsDirectory = () => path.join(app.getPath('userData'), 'imports');
+function importsDirectory(mapFile) {
+  if (!mapFile) return legacyImportsDirectory();
+  if (typeof mapFile !== 'string' || !path.isAbsolute(mapFile)) throw new Error('Invalid map location.');
+  return path.join(path.dirname(mapFile), 'imports');
+}
+function validImportFile(file) {
+  return typeof file === 'string' && /^[a-f0-9-]+\.(pdf|docx?|xlsx?|pptx?|branch)$/.test(file);
+}
+async function copyImportedFile(source, destination) {
+  if (source === destination) { await fs.access(source); return; }
+  await fs.mkdir(path.dirname(destination), {recursive:true});
+  try {
+    await fs.copyFile(source, destination, require('node:fs').constants.COPYFILE_EXCL);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const hash = async file => {
+      const digest = require('node:crypto').createHash('sha256');
+      for await (const chunk of require('node:fs').createReadStream(file)) digest.update(chunk);
+      return digest.digest('hex');
+    };
+    if ((await hash(source)) !== (await hash(destination))) throw new Error('A different imported file already exists at the destination.');
+  }
+}
+async function resolveImportedFile(file, mapFile) {
+  if (!validImportFile(file)) throw new Error('Invalid imported document.');
+  const destination = path.join(importsDirectory(mapFile),file);
+  try { await fs.access(destination); return destination; }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const legacy = path.join(legacyImportsDirectory(),file);
+  await copyImportedFile(legacy,destination);
+  return destination;
+}
+async function transferImports(references, sourceMap, destinationMap, visited = new Set()) {
+  if (!Array.isArray(references)) throw new Error('Invalid imported documents.');
+  const target = importsDirectory(destinationMap);
+  for (const reference of references) {
+    if (!reference || !validImportFile(reference.file)) throw new Error('Invalid imported document.');
+    const source = await resolveImportedFile(reference.file,sourceMap);
+    const destinationFile=path.join(target,reference.file);
+    await copyImportedFile(source,destinationFile);
+    if(path.extname(source)==='.branch' && source!==destinationFile && !visited.has(source)) {
+      visited.add(source);
+      const document=JSON.parse(await fs.readFile(source,'utf8'));
+      const nested=document.nodes?.filter(node=>node.fileImport).map(node=>node.fileImport)??[];
+      await transferImports(nested,source,destinationFile,visited);
+    }
+    if (reference.analysis && /^analysis-[a-zA-Z0-9]+$/.test(reference.analysis)) {
+      let sourceDirectory = path.join(importsDirectory(sourceMap),reference.analysis);
+      try { await fs.access(sourceDirectory); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        sourceDirectory = path.join(legacyImportsDirectory(),reference.analysis);
+        try { await fs.access(sourceDirectory); }
+        catch (legacyError) { if (legacyError.code === 'ENOENT') continue; throw legacyError; }
+      }
+      const destination = path.join(target,reference.analysis);
+      if (sourceDirectory !== destination) {
+        try {
+          await fs.access(destination);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          try { await fs.cp(sourceDirectory,destination,{recursive:true,errorOnExist:true,force:false}); }
+          catch (copyError) { if (copyError.code !== 'ENOENT') throw copyError; }
+        }
+      }
+    }
+  }
+}
+ipcMain.handle('transfer-imports', async (_event,references,sourceMap,destinationMap) =>
+  transferImports(references,sourceMap,destinationMap));
+ipcMain.handle('import-file', async ({ sender }, source, mapFile) => {
+  if (!source) {
+    const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(sender), {
+      properties: ['openFile'], filters: [{ name: 'Documents', extensions: importExtensions }]
+    });
+    if (result.canceled) return null;
+    source = result.filePaths[0];
+  }
+  if (typeof source !== 'string' || !importExtensions.includes(path.extname(source).slice(1).toLowerCase()) ||
+      !(await fs.stat(source)).isFile()) throw new Error('Choose a Branch, PDF, Word, Excel, or PowerPoint file.');
+  let branchDocument;
+  if(path.extname(source).toLowerCase()==='.branch') {
+    if((await fs.stat(source)).size>40000000) throw new Error('Choose a map file under 40 MB.');
+    branchDocument=JSON.parse(await fs.readFile(source,'utf8'));
+    if(branchDocument.version!==1||!Array.isArray(branchDocument.nodes)||typeof branchDocument.nodes[0]?.label!=='string') {
+      throw new Error('Choose a valid Branch map.');
+    }
+  }
+  const name = path.basename(source);
+  const file = require('node:crypto').randomUUID() + path.extname(source).toLowerCase();
+  await fs.mkdir(importsDirectory(mapFile), { recursive: true });
+  await fs.copyFile(source, path.join(importsDirectory(mapFile), file), require('node:fs').constants.COPYFILE_EXCL);
+  if(branchDocument) {
+    await transferImports(branchDocument.nodes.filter(node=>node.fileImport).map(node=>node.fileImport),
+      source,path.join(importsDirectory(mapFile),file));
+  }
+  return { name, file, ...(branchDocument?{rootLabel:branchDocument.nodes[0].label}:{}) };
+});
+ipcMain.handle('read-imported-map', async ({sender},file,mapFile) => {
+  if(typeof file!=='string'||!file.endsWith('.branch'))throw new Error('Choose a Branch map.');
+  const opened=await readMap(await resolveImportedFile(file,mapFile));
+  openedFiles.set(sender,opened.file);
+  const paths=navigationFiles.get(sender)??new Set();
+  if(mapFile)paths.add(mapFile);
+  paths.add(opened.file);
+  navigationFiles.set(sender,paths);
+  return opened;
+});
+ipcMain.handle('extract-import', async ({sender}, file, budget, mapFile) => {
+  if (typeof file !== 'string' || path.basename(file)!==file ||
+      !importExtensions.includes(path.extname(file).slice(1))) throw new Error('Invalid imported document.');
+  const key=await readAIKey();
+  if (!key) throw new Error('Set the AI key from the Settings panel first.');
+  return require('./extract.cjs').extractDocument({
+    key, file:await resolveImportedFile(file,mapFile), name:file, directory:importsDirectory(mapFile), budget,
+    progress: message => { if (!sender.isDestroyed()) sender.send('extract-progress',message); }
+  });
+});
+ipcMain.handle('open-import', async (_event, file, mapFile) => {
+  if (typeof file !== 'string' || path.basename(file) !== file ||
+      !importExtensions.includes(path.extname(file).slice(1))) throw new Error('Invalid imported file.');
+  const message = await shell.openPath(await resolveImportedFile(file,mapFile));
+  if (message) throw new Error(message);
+});
 const openedFiles = new WeakMap();
+const navigationFiles = new WeakMap();
+ipcMain.handle('activate-navigation', async ({sender},file) => {
+  if (file && navigationFiles.get(sender)?.has(file)) await rememberMap(file,true);
+});
 const recentFile = () => path.join(app.getPath('userData'), 'last-map.json');
 
 async function readMap(file) {
@@ -112,14 +214,53 @@ async function writeAtomically(file, content) {
   }
 }
 
-async function rememberMap(file) {
+const recentMapsLimit = 100;
+const recentMapsFile = () => path.join(app.getPath('userData'), 'recent-maps.json');
+let rememberQueue = Promise.resolve();
+
+async function readRecentMaps() {
+  let entries;
   try {
-    await fs.mkdir(app.getPath('userData'), { recursive: true });
-    await writeAtomically(recentFile(), JSON.stringify(file));
+    entries = JSON.parse(await fs.readFile(recentMapsFile(), 'utf8'));
   } catch (error) {
-    console.warn('Could not remember the last map:', error.message);
+    if (error.code !== 'ENOENT') throw error;
+    try { entries = [JSON.parse(await fs.readFile(recentFile(), 'utf8'))]; }
+    catch { entries = []; }
   }
+  if (!Array.isArray(entries)) return [];
+  return [...new Set(entries.filter(file =>
+    typeof file === 'string' && path.isAbsolute(file) && path.extname(file).toLowerCase() === '.branch'
+  ))].slice(0, recentMapsLimit);
 }
+
+function rememberMap(file, opened = false) {
+  rememberQueue = rememberQueue.catch(() => {}).then(async () => {
+    try {
+      await fs.mkdir(app.getPath('userData'), { recursive: true });
+      const entries = await readRecentMaps();
+      await writeAtomically(recentFile(), JSON.stringify(file));
+      if (path.extname(file).toLowerCase() === '.branch' && (opened || !entries.includes(file))) {
+        const updated = [file, ...entries.filter(entry => entry !== file)].slice(0, recentMapsLimit);
+        await writeAtomically(recentMapsFile(), JSON.stringify(updated, null, 2));
+      }
+    } catch (error) {
+      console.warn('Could not remember the map:', error.message);
+    }
+  });
+  return rememberQueue;
+}
+
+ipcMain.handle('recent-maps', async () => {
+  await rememberQueue;
+  return readRecentMaps();
+});
+ipcMain.handle('open-recent-map', async ({ sender }, file) => {
+  await rememberQueue;
+  if (!(await readRecentMaps()).includes(file)) throw new Error('This file is no longer in Recents.');
+  const opened = await readMap(file);
+  openedFiles.set(sender, file);
+  return opened;
+});
 
 function registerPreferences(name) {
   const file = () => path.join(app.getPath('userData'), name + '-preferences.json');
@@ -165,13 +306,20 @@ ipcMain.handle('save-ai-key', async (_event, key) => {
   await writeAtomically(aiKeyFile(), safeStorage.encryptString(key));
   return true;
 });
-ipcMain.handle('generate-tree', async (_event, topic, available, context, mode) => {
+ipcMain.handle('ai-query', async ({sender},snapshot,description,query,learn,history) => {
+  const key=await readAIKey();
+  if(!key) throw new Error('Set the AI key from the Settings panel first.');
+  return require('./query.cjs').queryDocument(key,snapshot,description,query,learn===true,progress=>{
+    if(!sender.isDestroyed()) sender.send('query-progress',progress);
+  },history);
+});
+ipcMain.handle('generate-tree', async (_event, topic, available, context, mode, depth) => {
   const key = await readAIKey();
   if (!key) throw new Error('Set the AI key from the Settings panel first.');
-  return generateTree(key, topic, available, context, mode);
+  return generateTree(key, topic, available, context, mode, depth);
 });
 
-ipcMain.handle('restore-map', async () => {
+ipcMain.handle('restore-map', async ({ sender }) => {
   let file;
   try {
     file = JSON.parse(await fs.readFile(recentFile(), 'utf8'));
@@ -179,13 +327,15 @@ ipcMain.handle('restore-map', async () => {
     return null;
   }
   if (typeof file !== 'string' || !path.isAbsolute(file)) return null;
-  return readMap(file);
+  const opened = await readMap(file);
+  openedFiles.set(sender, file);
+  return opened;
 });
 
 ipcMain.handle('remember-opened-map', async ({ sender }, file) => {
   if (openedFiles.get(sender) !== file) return;
   openedFiles.delete(sender);
-  await rememberMap(file);
+  await rememberMap(file, true);
 });
 
 ipcMain.handle('open-map', async ({ sender }) => {
@@ -207,6 +357,9 @@ ipcMain.handle('save-map', async ({ sender }, content, currentFile, saveAs) => {
     if (result.canceled) return null;
     file = result.filePath;
   }
+  const document = JSON.parse(content);
+  const references = document.nodes?.filter(node=>node.fileImport).map(node=>node.fileImport) ?? [];
+  await transferImports(references,currentFile,file);
   await writeAtomically(file, content);
   await rememberMap(file);
   return file;

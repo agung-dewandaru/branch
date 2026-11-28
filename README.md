@@ -29,14 +29,14 @@ npm start
 | Create a symbol child | Cmd/Ctrl + Shift + Enter |
 | Edit the selected label | E or double-click |
 | Select a nearby node | Arrow keys |
-| Move the selected branch | Shift + arrow keys |
-| Reattach a branch | R, select the new parent, then R or Enter |
+| Move the selected branch | Cmd/Ctrl + Shift + arrow keys |
+| Copy / cut subtree | Cmd/Ctrl + C / X, then paste onto the destination with Cmd/Ctrl + V |
 | Connect or disconnect two nodes | C, select the destination, then Enter |
 | Collapse or expand children | . (period) |
 | Show root only | 1 |
 | Show root and children | 2 |
 | Show root, children, and grandchildren | 3 |
-| Cancel reattachment or connector selection | Esc |
+| Cancel cut or connector selection | Esc |
 | Move backward / forward among siblings | &lt; / &gt; |
 | Splice a node, promoting its children | S |
 | Delete a branch | Delete or Backspace |
@@ -139,3 +139,103 @@ The numbers below identify development iterations in chronological order. The pa
 | 53. Connected node highlighting | Highlight directly connected nodes and their dotted connectors whenever a node is selected with mouse or keyboard. |
 | 54. Stronger connection highlighting | Added a purple fill and glow for connected nodes and thicker connector lines, including selection via media controls. |
 | 55. Subtle connection styling | Restored the original purple outline and connector emphasis after confirming the highlighting works. |
+| 56. Node movement shortcut | Changed branch movement to Cmd + Shift + Arrow on Mac and Ctrl + Shift + Arrow on Windows/Linux. |
+| 57. Multiple selection | Added Shift-click and Shift-arrow sibling ranges, with group coloring, deletion, and Cmd/Ctrl + Shift + Arrow movement. |
+| 58. Copy and cut | Added subtree clipboard copy and paste, plus cut-and-paste movement replacing Reattach. Copies preserve node content and internal connectors. |
+| 59. Copy and cut selections | Copy or cut all selected subtrees together, preserving their order and internal connectors and selecting the pasted roots as a group. |
+| 60. Cousin selection | Extended Shift-click and Shift-arrow ranges across branches at the same depth, with safe group deletion across levels. |
+| 61. Reordering selection guard | Disabled sibling reordering shortcuts and buttons while multiple nodes are selected. |
+| 62. Selection depth guard | Reject multi-selection across different depths and display “Multi-select is not allowed for non-sibling or non-cousin”. |
+| 63. Toggle selection | Added Cmd-click on Mac and Ctrl-click on Windows/Linux to add or remove individual sibling or cousin nodes from the selection. |
+| 64. Edit selection guard | Disabled Edit shortcuts, double-click editing, and the sidebar Edit button during multiple selection. |
+| 65. Creation selection guard | Blocked child, sibling, rich-text, and symbol creation during multiple selection, including shortcuts and sidebar controls. |
+| 66. Collapse selection guard | Disabled Collapse/Expand and its period shortcut during multiple selection. |
+| 67. File Import nodes | Import PDF, Word, and Excel documents from a file picker or workspace drop. Files are copied to the imports folder beside the map and opened in the default external application. |
+| 68. Extract slide or paper | Added optional document analysis, enabled for PDF and PPT/PPTX imports. Slide decks become per-slide branches, while scientific documents receive six sequential analysis phases with saved intermediate results. |
+| 69. AI Query | Moved AI tree editing to Q. Added an editable document description, Learn for graph and hierarchy inference, and validated select/delete/collapse/create/color query operations. |
+
+## Document extraction
+
+In the **File** tab, extraction is enabled automatically for PDF, PPT, and PPTX files. Set your OpenAI API key in Settings first. The selected document is uploaded to OpenAI for analysis when you click Apply.
+
+Slide decks produce one branch per slide in order. Scientific papers, theses, and dissertations produce six branches covering problem and motivation, related work, method, experimental setup, results, and conclusion with limitations. Summaries refer to page or slide numbers and mark missing details as “Not reported.”
+
+Each extraction creates an `imports/analysis-…` folder beside the saved .branch document. It contains classification.json, phase-1.json through phase-6.json for scientific work or slides.json for decks, tree.json, analysis.branch, and a processing manifest. Failed runs retain completed intermediate phases for inspection. Applying an extraction again replaces the file node’s descendants after successful analysis. Undo restores the previous subtree.
+
+The current extractor accepts documents smaller than 49 MB and uses the remaining capacity of the 500-node map. PowerPoint inputs are analyzed as text, so PDF export is preferable when charts or diagrams carry essential information. The uploaded API file is deleted after processing.
+
+## AI Query
+
+Press **Q** or choose **AI Query** in the sidebar. The **Conversation** tab shows your messages and AI replies. Successful exchanges save with the map and reopen with it. Follow-ups use recent complete exchanges, up to 24,000 characters of conversation context.
+
+Ask questions about the map or give instructions such as “select students which graduated from UK,” “delete amber nodes,” “collapse universities,” or “create a Notes child under each student.” Query conditions can follow relationships across the map, including collapsed branches. Selection queries highlight their matches and reveal collapsed ancestors. Each exchange and its map changes apply as one undoable action.
+
+The **Description** tab holds an editable explanation of what the map represents. **Learn** infers entity categories and relationships from node text, hierarchy, and dotted connector captions. The description saves with the map. A missing description is learned automatically before the first message.
+
+AI Assistant in the node form now focuses on generating a new topic tree. Tree queries and edits use **AI Query**. Both use the API key from Settings, and AI Query sends the map’s node text, hierarchy, colors, and connector captions to OpenAI.
+| 70. Saved canvas view | Store zoom and canvas x/y position in the document and restore them when reopening. View changes participate in autosave. |
+| 71. Multi-selection relations | Highlight dotted connectors and connected endpoints for every selected node. |
+
+AI Query first plans a sequence of object-selection steps. Each step is a separate LLM request using earlier results, followed by a final validated action request. The Query form displays the plan, current step, and match counts.
+
+| 72. Planned AI queries | Plan the query, resolve objects through separate dependent LLM calls, show per-step match counts, and constrain final actions to resolved targets. |
+
+| 73. Query category boundaries | Resolve the requested entity category and hierarchy depth before filtering. Exclude year/country evidence nodes from person selections and reject cross-depth AI multi-selections. |
+
+| 74. Complete numeric query matching | Derive category members from hierarchy, evaluate planned numeric conditions locally, and use the resolved set directly for selection queries. |
+
+| 75. Recent maps | Added a persistent Recents list of the last 25 .branch files, with direct reopening and full paths to distinguish matching filenames. |
+
+| 76. Searchable Recents | Raised recent-file history to 100 maps and added live, case-insensitive filename/path search. Enter opens the first match. |
+
+| 77. Welcome map | Replaced the Studio project sample with a compact welcome map covering creation, editing, navigation, styling, local saving, and PDF export. |
+
+| 78. AI welcome features | Added API key setup, topic generation, AI Query, and slide/paper extraction to the welcome map. |
+
+| 79. Wider File Import form | Expanded the dialog, added viewport-height scrolling, and aligned the extraction checkbox with its label. |
+
+| 80. Adjacent sibling insertion | Enter now inserts a new sibling immediately after the current node in sibling order. |
+
+| 81. Document-local imports | Store imported files and extraction analyses beside the .branch file. First Save and Save As copy required attachments to the destination imports folder, with compatibility for older app-data imports. |
+
+| 82. Branch map imports | File Import accepts .branch files. Extract imports the complete tree, colors, formatting, connectors, and drawings locally. Without extraction, a link displays the map root text and opens the copied map inside Branch3. Back restores the previous document, view, selection, and undo history. Linked maps and their attachments travel with the imports folder. |
+
+| 83. Linked map navigation | Moved Back to the bottom-left status row and added Forward. Navigation starts when opening linked Branch maps, preserves document edits, view, selection, and undo history, and resets on ordinary New/Open. Opening another link clears forward history. |
+
+| 84. Extracted map layout and navigation visibility | Automatically relayout the combined tree after Branch extraction, resetting manual offsets and fitting the result. Undo restores the previous layout. Show Back/Forward only for documents with linked maps or an active linked-map navigation history. |
+
+| 85. Multi-node Connect | Select multiple nodes, press C, choose one destination, then press Enter. An optional shared caption applies to new connections. Existing pairs toggle off, self-connections are skipped, and the batch supports one-step undo/redo. |
+
+| 86. Connect outline fix | Prevent inactive connection state from toggling dotted outlines on nodes when opening maps or updating selection. Only active Connect sources and cut nodes receive pending outlines. |
+
+| 87. Many-to-many Connect | Capture the selected source nodes with C, then select one or more destinations and press Enter. Apply the Cartesian product of source/destination pairs with an optional shared caption. Reject any overlap between groups without changing connections. Existing pairs toggle off; the batch supports one-step undo/redo. |
+
+| 88. Node relation panel | Show the current node’s direct child count and connector relation count beside the total node count. R toggles a panel listing connected nodes and connector captions; clicking a relation selects and focuses it at 100%, expanding collapsed ancestors when necessary. The shortcut is customizable in Keyboard Preferences. |
+
+| 89. Relation batch editing | Select relation rows with checkboxes, then use Edit label or Delete at the top of the panel. One shared optional label applies to all checked relations, and Delete removes only the selected connectors. Both actions support batch undo/redo. Node names still focus related nodes. |
+
+| 90. Relation panel shortcuts | Added Connect next to Delete, invoking the same action as C, and a Select all link beside the selection count to check every relation of the current node. |
+
+| 91. Reusable relation labels | Added Deselect beside Select all. Both connector creation and relation editing offer editable dropdown suggestions from current and previously used labels, remembering new labels locally. Relation rows display checkbox, optional relation label, then connected node name. |
+
+| 92. Multi-selection relation union | Show the union of all connections touching selected nodes, with a compact names/count heading and source context on each relation. Each connection appears once, including connections inside the selection. Select all, Deselect, Edit label, Delete, and Connect work with the selected group; shared endpoints remain independently editable relations. |
+
+| 93. Add Parent | P opens Add Parent in the node form. Insert one immediate parent around the selected node(s), including a new root when appropriate. Multiple branches use their nearest common ancestor; selected nodes become direct children while their unselected descendants and connectors remain intact. Includes sidebar action, customizable shortcut, and undo/redo. |
+
+| 94. Complete relationship query matching | Add current hierarchy depths and adjacency facts to AI Query context, prioritize current graph structure over stale descriptions, and resolve direct relationship predicates into endpoint IDs and exact connector labels. Enumerate all matching category members locally for complete graph/numeric filters instead of trusting incomplete AI ID lists; preserve step-based handling for complex queries. |
+
+| 95. Hierarchy-scoped AI queries | Resolve explicit parent/descendant constraints locally and derive direct-child depth from current topology. Queries for countries under European exclude the Country branch’s other regions and countries. Verified against the supplied map with all five European countries returned in a live query. |
+
+| 96. Hierarchy-first graph semantics | Define parent-child links as transitive is-a/part-of membership and connectors as optionally labeled associations. Share these rules with Learn, AI Query, and topic-generation prompts. Expand hierarchical destination categories locally before testing actual connectors, keeping result-node scope separate from endpoint scope. Verified European study destinations select five people in the supplied map. |
+
+| 97. Verified negative graph queries | Add explicit negated relationship conditions for never/not/without queries. Evaluate supported hierarchy, relationship, and numeric filters locally after AI planning, replacing unreliable intermediate AI ID lists with graph-verified stages and counts. Verified the exact European-graduation exclusion query returns 12 people. Added offline regression coverage with `npm test`. |
+
+| 98. Arithmetic tools for AI Query | Add real maximum, minimum, and average function calls over graph-derived numeric values. Read each category member’s own label, numeric ancestors, or linked numeric nodes such as masuk entry years. Calculate locally, preserve tied extrema, report missing/ambiguous data, and average per entity. Questions stay read-only; explicit extrema selections select all tied matches. Entry year can serve as an explicitly labeled age proxy. Verified all three tools live and added regression tests. |
+
+| 99. Bounded generated notes | Enforce the 500-character AI note limit and 120-character node label limit in the structured response schema, rather than relying only on prompt instructions. Ask Medium timelines to use separate short notes and count note length consistently for Unicode. Reproduced the Habibie topic’s 3,220-character failure, then verified Medium and image-capable In-depth generation live. |
+
+| 100. Reliable depth and image generation | Use depth-specific response schemas so Shallow can only produce labels and Medium only flat notes. Require web search for In-depth media topics and request exact source pages instead of invented image paths. Resolve preview images from source pages, support public IPv4/IPv6 with validated/pinned addresses and redirect checks, preserve wrapped source URLs, and cache repeated downloads. Failed images retain a visible unavailable note and source links instead of aborting the whole tree. Verified the Habibie topic with Shallow generation, real image downloads, desktop resizing/embedding, fallback, and undo. |
+
+| 101. Caption-specific generated photos | Stop attaching the entire search citation list to each image. Resolve media sources per caption/event/year, reject unrelated working fallbacks and conflicting years, and match gallery image captions rather than always choosing the page preview. Include the caption in download cache keys and prevent identical embedded image data from being reused for different timeline nodes. Record the selected source and actual image URL first; retain links when a distinct photo cannot be verified. |
+
+| 102. Per-node article photo resolution | Prefer each image node’s single explicit source article over a recycled direct image URL, and resolve that article’s own preview when gallery captions do not identify a different photo. Retain duplicate detection and private-address protections. Verified against habibie factor2.branch: five distinct photos downloaded, resized, embedded, and rendered; included a standalone sample map under outputs. |
