@@ -17,6 +17,7 @@
 <button data-action="numberChildren">Number children <kbd>N</kbd></button>
 <button data-action="mark">Mark selection <kbd>M</kbd></button>
 <button data-action="groups">Groups <kbd>G</kbd></button>
+<button data-action="lookupReferences">Lookup References <kbd>L</kbd></button>
 <button data-action="connect" id="connect">Connect nodes <kbd>C</kbd></button>
 <button data-action="relations" id="relations-toggle" aria-pressed="false">Node relations <kbd>R</kbd></button>
 <button data-action="copy">Copy branch <kbd>⌘+C</kbd></button>
@@ -35,7 +36,7 @@
 </div>
 <div class="divider"></div><button id="undo-action">Undo <kbd id="undo-button-key"></kbd></button><button id="redo-action">Redo <kbd id="redo-button-key"></kbd></button>
 <div class="divider"></div><h2>Layout</h2>
-<select id="layout" aria-label="Map layout"><option value="balanced">Balanced</option><option value="right">Left to right</option><option value="down">Top to bottom</option></select>
+<select id="layout" aria-label="Map layout"><option value="balanced">Balanced</option><option value="packed-balanced">Packed Balanced</option><option value="right">Left to right</option><option value="down">Top to bottom</option><option value="radial">Radial</option><option value="packed-radial">Packed Radial</option></select>
 <button id="relayout">Apply layout</button>
 <button data-action="focus">Focus selected <kbd>F</kbd></button>
 <button id="fit">Fit to view <kbd id="fit-key">0</kbd></button>
@@ -67,6 +68,7 @@
 <button type="button" role="tab" id="video-node-tab" aria-controls="video-fields">Video</button>
 <button type="button" role="tab" id="image-node-tab" aria-controls="image-fields">Image</button>
 <button type="button" role="tab" id="math-node-tab" aria-controls="math-fields">Math Operator</button>
+<button type="button" role="tab" id="lookup-node-tab" aria-controls="lookup-fields">Lookup</button>
 <button type="button" role="tab" id="links-node-tab" aria-controls="links-fields">Links</button>
 <button type="button" role="tab" id="ai-node-tab" aria-controls="ai-fields"><span aria-hidden="true">❄︎</span> AI Assistant</button>
 </div>
@@ -77,8 +79,18 @@
 <option value="*">Multiply (*)</option>
 <option value="/">Divide (/)</option>
 <option value="-">Subtract (-)</option>
+<option value="AVG">Average (AVG)</option>
+<option value="MIN">Minimum (MIN)</option>
+<option value="MAX">Maximum (MAX)</option>
 </select>
 <p>Uses the values of its direct children in tree order. Use numeric node names or other Math Operator nodes.</p>
+<p>MIN and MAX highlight the links to every child tied for the result.</p>
+</section>
+<section id="lookup-fields" role="tabpanel" aria-labelledby="lookup-node-tab" hidden>
+<label for="lookup-file">Lookup reference file</label><select id="lookup-file"></select>
+<label for="lookup-key">Lookup key</label><input id="lookup-key" maxlength="120" placeholder="Example: 1:1">
+<p>Apply replaces this node’s children with exact title matches from the reference.</p>
+<p id="lookup-note" role="status"></p>
 </section>
 <section id="ai-fields" role="tabpanel" aria-labelledby="ai-node-tab" hidden>
 <label id="ai-topic-label" for="ai-topic">Topic</label><input id="ai-topic" maxlength="500" placeholder="Enter a topic">
@@ -161,6 +173,13 @@
 <p id="numbering-notice" role="status" hidden>The numbering will not appear since this node has no child</p>
 <div><button id="cancel-numbering" type="button">Cancel</button><button class="dark">Apply</button></div>
 </form>
+</dialog>
+<dialog id="lookup-references-dialog" aria-labelledby="lookup-references-title">
+<h2 id="lookup-references-title">Lookup References</h2>
+<ul id="lookup-references-list"></ul>
+<p id="lookup-references-status" role="status"></p>
+<button type="button" id="add-lookup-reference">Add .branch file…</button>
+<form method="dialog"><div><button id="close-lookup-references">Close</button></div></form>
 </dialog>
 <dialog id="groups-dialog" aria-labelledby="groups-title">
 <h2 id="groups-title">Groups</h2>

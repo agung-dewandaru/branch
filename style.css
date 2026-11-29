@@ -20,7 +20,11 @@
 .node.rich { display: block; text-align: left; padding: 12px; }
 .node-title { font-weight: 750; display: block; }
 .math-result { display: block; font-variant-numeric: tabular-nums; }
+.math-extremum-link { stroke: #694d84; stroke-width: 4; stroke-dasharray: 6 4; }
+@media screen { .night .math-extremum-link { stroke: #d5abf6; } }
 #math-fields select { display: block; width: 100%; margin: 6px 0; }
+#lookup-fields select { display: block; width: 100%; margin: 6px 0 12px; }
+#lookup-references-list { max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
 #math-fields p { font-size: 12px; }
 .rich-content { font-weight: 400; margin-top: 7px; }
 .rich-content p, .rich-content ul, .rich-content ol { margin: 4px 0; }
@@ -330,3 +334,5 @@ footer .map-navigation[hidden] { display:none; }
 #select-all-relations, #deselect-relations { color:inherit; text-decoration:underline; text-underline-offset:2px; }
 
 .related-node .relation-label { font-weight:600; opacity:1; }
+
+.node.radial-node { border-radius: 50%; }

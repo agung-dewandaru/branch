@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('branch', {
   activateNavigation: (file) => ipcRenderer.invoke('activate-navigation',file),
-  readImportedMap: (file,mapFile) => ipcRenderer.invoke('read-imported-map',file,mapFile),
+  readImportedMap: (file,mapFile,readOnly) => ipcRenderer.invoke('read-imported-map',file,mapFile,readOnly),
   extractImport: (file, budget, mapFile) => ipcRenderer.invoke('extract-import', file, budget, mapFile),
   onExtractionProgress: (callback) => {
     const listener = (_event, message) => callback(message);
@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('branch', {
   },
   transferImports: (references,sourceMap,destinationMap) => ipcRenderer.invoke('transfer-imports',references,sourceMap,destinationMap),
   filePath: (file) => webUtils.getPathForFile(file),
-  importFile: (path, mapFile) => ipcRenderer.invoke('import-file', path, mapFile),
+  importFile: (path, mapFile, branchOnly) => ipcRenderer.invoke('import-file', path, mapFile, branchOnly),
   openImport: (file, mapFile) => ipcRenderer.invoke('open-import', file, mapFile),
   fetchImage: (url,sources,label) => ipcRenderer.invoke('fetch-image', url,sources,label),
   copySubtree: (text) => ipcRenderer.invoke('copy-subtree', text),

@@ -6,7 +6,7 @@ Branch is an Electron desktop mind mapper. It opens with an editable sample map.
 
 - **Edit the tree with the keyboard.** Create child and sibling nodes, edit labels, move or reattach branches, and undo or redo changes.
 - **Style individual nodes.** The **Node properties** sidebar offers color tags, font families, and font sizes. Rich-text nodes have a title and a body with bold, italic, underline, and bulleted or numbered lists.
-- **Navigate the canvas.** Drag the background to pan, use the zoom controls, and search visible node labels and rich-text bodies. Switch between balanced, left-to-right, and top-to-bottom layouts.
+- **Navigate the canvas.** Drag the background to pan, use the zoom controls, and search visible node labels and rich-text bodies. Switch among Balanced, Packed Balanced, Left to right, Top to bottom, Radial, and Packed Radial layouts.
 - **Connect and collapse branches.** Add dotted connectors with optional captions between any two nodes. Collapse a branch to hide its descendants and see one dot per immediate child.
 - **Work with local files.** Open and save editable maps, get a brief confirmation after saving, and export the visible map as a PDF. Branch reopens your last map on launch.
 
@@ -48,9 +48,18 @@ npm start
 | New / open / save | Cmd/Ctrl + N / O / S |
 | Save As | Cmd/Ctrl + Shift + S |
 
-Choose Balanced, Left to right, or Top to bottom in the sidebar. **Apply layout** resets manual positions using the selected layout. Undo restores the previous positions.
+Choose a layout in the sidebar and click **Apply layout**. This resets manual positions. Undo restores the previous layout and positions.
 
-Branch saves editable maps locally as `.branch` files. **Export PDF** creates a single A4 landscape page fitted to the visible map. Maps support up to 500 nodes and labels up to 120 characters.
+| Layout | Arrangement |
+| --- | --- |
+| Balanced | Branches alternate between the left and right sides of the root. |
+| Packed Balanced | Sibling groups use near-square grids, with room for their descendants. |
+| Left to right | Branches grow horizontally to the right. |
+| Top to bottom | Branches grow vertically downward. |
+| Radial | Circular nodes spread outward from the root in rings by depth. |
+| Packed Radial | Circular nodes take nearby free space around their parents and avoid overlaps. |
+
+Branch saves editable maps locally as `.branch` files. **Export PDF** creates a single A4 landscape page fitted to the visible map. Maps support up to 8,000 nodes and labels up to 120 characters.
 
 Open **Settings → Keyboard Preferences**, select a shortcut, and press the key combination you want. **Save settings** applies your changes immediately and remembers them across launches. **Restore defaults** resets your choices after you save. Use **Settings → Appearance → Night mode** to switch the interface theme. Branch remembers your choice. PDF exports use a light background.
 
@@ -68,7 +77,7 @@ The three child creation shortcuts open one form on their corresponding tab. To 
 
 ## AI Assistant
 
-Add your OpenAI API key under **Settings → AI**. Open **Add child**, choose **AI Generator**, enter a topic, and click **Apply**. You can also press **E** on an existing node and choose **AI Generator** to edit the saved topic. The first time, it defaults to the node’s name. Applying from Edit or regenerating replaces the existing descendants after the new tree is ready. Branch sends the topic to OpenAI and pauses editing while it waits. The generated tree is inserted beneath the selected node, with up to five levels and at most 60 new nodes per request, subject to the map's 500-node limit. Undo removes the whole generated tree in one step.
+Add your OpenAI API key under **Settings → AI**. Open **Add child**, choose **AI Generator**, enter a topic, and click **Apply**. You can also press **E** on an existing node and choose **AI Generator** to edit the saved topic. The first time, it defaults to the node’s name. Applying from Edit or regenerating replaces the existing descendants after the new tree is ready. Branch sends the topic to OpenAI and pauses editing while it waits. The generated tree is inserted beneath the selected node, with up to five levels and at most 60 new nodes per request, subject to the map's node limit. Undo removes the whole generated tree in one step.
 
 Prompts and the response schema live in `prompts.js`. The API key uses Electron's encrypted local credential storage. A development `.env` file is ignored by Git and is only used in development tests.
 
@@ -162,7 +171,7 @@ Slide decks produce one branch per slide in order. Scientific papers, theses, an
 
 Each extraction creates an `imports/analysis-…` folder beside the saved .branch document. It contains classification.json, phase-1.json through phase-6.json for scientific work or slides.json for decks, tree.json, analysis.branch, and a processing manifest. Failed runs retain completed intermediate phases for inspection. Applying an extraction again replaces the file node’s descendants after successful analysis. Undo restores the previous subtree.
 
-The current extractor accepts documents smaller than 49 MB and uses the remaining capacity of the 500-node map. PowerPoint inputs are analyzed as text, so PDF export is preferable when charts or diagrams carry essential information. The uploaded API file is deleted after processing.
+The current extractor accepts documents smaller than 49 MB and uses up to 499 nodes within the remaining map capacity. PowerPoint inputs are analyzed as text, so PDF export is preferable when charts or diagrams carry essential information. The uploaded API file is deleted after processing.
 
 ## AI Query
 
@@ -239,3 +248,30 @@ AI Query first plans a sequence of object-selection steps. Each step is a separa
 | 101. Caption-specific generated photos | Stop attaching the entire search citation list to each image. Resolve media sources per caption/event/year, reject unrelated working fallbacks and conflicting years, and match gallery image captions rather than always choosing the page preview. Include the caption in download cache keys and prevent identical embedded image data from being reused for different timeline nodes. Record the selected source and actual image URL first; retain links when a distinct photo cannot be verified. |
 
 | 102. Per-node article photo resolution | Prefer each image node’s single explicit source article over a recycled direct image URL, and resolve that article’s own preview when gallery captions do not identify a different photo. Retain duplicate detection and private-address protections. Verified against habibie factor2.branch: five distinct photos downloaded, resized, embedded, and rendered; included a standalone sample map under outputs. |
+
+## Unreleased changes
+
+### Layout and navigation
+
+- Added **Radial** and **Packed Radial** layouts with circular nodes and straight tree links. Packed Radial places nodes around their parents without fixed rings.
+- Added **Packed Balanced**, which arranges sibling groups in near-square grids on both sides of the root.
+- Added **Cmd/Ctrl + Up/Down** to visit the parent or first child, and **Cmd/Ctrl + Left/Right** to visit the previous or next sibling.
+- Added **Cmd/Ctrl + [** and **Cmd/Ctrl + ]** for node-visit history. This history is separate from linked-map navigation. Visiting a new node after going back clears the forward history.
+- Added trackpad pinch-to-zoom on the workspace. The sidebar can collapse to free canvas space.
+- Raised the map limit to 8,000 nodes. AI Query still has a separate 500-node limit.
+
+### Editing and calculation
+
+- **Add Parent (P)** inserts a parent above the selection. **Number children (N)** offers Arabic numerals, Roman numerals, and letters that follow sibling order.
+- **Mark selection (M)** draws a coloured, labelled outline. **Groups (G)** lets you edit labels and colours, remove members through chips, and add members directly from the canvas. Group outlines stay connected and omit interior holes.
+- Multi-select works across levels, and font-size changes apply to every selected node. Cut, Copy, and Collapse / Expand require a same-level selection.
+- The node editor has a floating **Insert symbol** picker and a **Links** tab for editing source URLs.
+- **Math Operator** nodes evaluate direct children, including nested calculations. Operators include sum, product, division, subtraction, average, minimum, and maximum. Results recalculate automatically and invalid results display `ERR`. MIN and MAX highlight all direct children tied for the result.
+- **Lookup References (L)** registers `.branch` files. Applying a **Lookup** node replaces its children with copies of all exact, case-sensitive title matches and their descendants.
+
+### AI and files
+
+- AI generation offers Shallow, Medium, and In-depth output, with a choice of topic-only or whole-tree context.
+- AI Query saves conversations with the map, uses recent exchanges for follow-ups, and evaluates supported numeric and relationship filters locally.
+- File nodes support slide and academic-paper extraction, plus linked or extracted `.branch` maps. Imported files and lookup references travel with the map's `imports` folder.
+- Generated image nodes prefer sources specific to their caption and retain source links when an image is unavailable.

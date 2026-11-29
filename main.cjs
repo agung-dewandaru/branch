@@ -99,6 +99,12 @@ async function resolveImportedFile(file, mapFile) {
   await copyImportedFile(legacy,destination);
   return destination;
 }
+function documentImports(document) {
+  return [
+    ...(document.lookupReferences ?? []),
+    ...(document.nodes ?? []).flatMap(node => [node.fileImport, node.lookup].filter(Boolean))
+  ];
+}
 async function transferImports(references, sourceMap, destinationMap, visited = new Set()) {
   if (!Array.isArray(references)) throw new Error('Invalid imported documents.');
   const target = importsDirectory(destinationMap);
@@ -110,8 +116,7 @@ async function transferImports(references, sourceMap, destinationMap, visited = 
     if(path.extname(source)==='.branch' && source!==destinationFile && !visited.has(source)) {
       visited.add(source);
       const document=JSON.parse(await fs.readFile(source,'utf8'));
-      const nested=document.nodes?.filter(node=>node.fileImport).map(node=>node.fileImport)??[];
-      await transferImports(nested,source,destinationFile,visited);
+      await transferImports(documentImports(document),source,destinationFile,visited);
     }
     if (reference.analysis && /^analysis-[a-zA-Z0-9]+$/.test(reference.analysis)) {
       let sourceDirectory = path.join(importsDirectory(sourceMap),reference.analysis);
@@ -137,13 +142,18 @@ async function transferImports(references, sourceMap, destinationMap, visited = 
 }
 ipcMain.handle('transfer-imports', async (_event,references,sourceMap,destinationMap) =>
   transferImports(references,sourceMap,destinationMap));
-ipcMain.handle('import-file', async ({ sender }, source, mapFile) => {
+ipcMain.handle('import-file', async ({ sender }, source, mapFile, branchOnly = false) => {
   if (!source) {
     const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(sender), {
-      properties: ['openFile'], filters: [{ name: 'Documents', extensions: importExtensions }]
+      properties: ['openFile'], filters: [branchOnly
+        ? { name: 'Branch maps', extensions: ['branch'] }
+        : { name: 'Documents', extensions: importExtensions }]
     });
     if (result.canceled) return null;
     source = result.filePaths[0];
+  }
+  if (branchOnly && (typeof source !== 'string' || path.extname(source).toLowerCase() !== '.branch')) {
+    throw new Error('Choose a .branch file.');
   }
   if (typeof source !== 'string' || !importExtensions.includes(path.extname(source).slice(1).toLowerCase()) ||
       !(await fs.stat(source)).isFile()) throw new Error('Choose a Branch, PDF, Word, Excel, or PowerPoint file.');
@@ -160,14 +170,15 @@ ipcMain.handle('import-file', async ({ sender }, source, mapFile) => {
   await fs.mkdir(importsDirectory(mapFile), { recursive: true });
   await fs.copyFile(source, path.join(importsDirectory(mapFile), file), require('node:fs').constants.COPYFILE_EXCL);
   if(branchDocument) {
-    await transferImports(branchDocument.nodes.filter(node=>node.fileImport).map(node=>node.fileImport),
+    await transferImports(documentImports(branchDocument),
       source,path.join(importsDirectory(mapFile),file));
   }
   return { name, file, ...(branchDocument?{rootLabel:branchDocument.nodes[0].label}:{}) };
 });
-ipcMain.handle('read-imported-map', async ({sender},file,mapFile) => {
+ipcMain.handle('read-imported-map', async ({sender},file,mapFile, readOnly = false) => {
   if(typeof file!=='string'||!file.endsWith('.branch'))throw new Error('Choose a Branch map.');
   const opened=await readMap(await resolveImportedFile(file,mapFile));
+  if (readOnly) return opened;
   openedFiles.set(sender,opened.file);
   const paths=navigationFiles.get(sender)??new Set();
   if(mapFile)paths.add(mapFile);
@@ -358,8 +369,7 @@ ipcMain.handle('save-map', async ({ sender }, content, currentFile, saveAs) => {
     file = result.filePath;
   }
   const document = JSON.parse(content);
-  const references = document.nodes?.filter(node=>node.fileImport).map(node=>node.fileImport) ?? [];
-  await transferImports(references,currentFile,file);
+  await transferImports(documentImports(document),currentFile,file);
   await writeAtomically(file, content);
   await rememberMap(file);
   return file;

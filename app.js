@@ -210,7 +210,7 @@ function plainText(markup) {
   text.innerHTML = markup.replace(/<\/?(?:br|div|p|ul|ol|li)>/gi, ' ');
   return text.content.textContent.replace(/\s+/g, ' ').trim();
 }
-const layouts = ['balanced', 'right', 'down'];
+const layouts = ['balanced', 'right', 'down', 'radial', 'packed-radial', 'packed-balanced'];
 const node = (id, parent, label) => ({ id, parent, label, dx: 0, dy: 0 });
 let map = {
   layout: 'balanced',
@@ -237,6 +237,8 @@ let map = {
 };
 
 let selected = 'root';
+let nodeHistory = [];
+let nodeHistoryIndex = -1;
 let cutClipboard = null;
 let selectedNodes = new Set(['root']);
 let selectionAnchor = 'root';
@@ -266,6 +268,7 @@ let busy = false;
 const current = () => map.nodes.find(({ id }) => id === selected);
 const dirty = () => JSON.stringify(map) !== clean;
 const status = (message) => { $('status').textContent = message; };
+const mapNodeLimit = 8000;
 const children = (id) => map.nodes.filter((item) => item.parent === id);
 function descendants(id) {
   const result = new Set([id]);
@@ -346,8 +349,8 @@ function restore(from, to) {
   scheduleAutosave();
 }
 
-const nodeTypes = ['simple', 'rich', 'symbol', 'image', 'video', 'file', 'math'];
-const mathOperators = ['+', '*', '/', '-'];
+const nodeTypes = ['simple', 'rich', 'symbol', 'image', 'video', 'file', 'math', 'lookup'];
+const mathOperators = ['+', '*', '/', '-', 'AVG', 'MIN', 'MAX'];
 function calculateMathNodes(nodes) {
   const operands = new Map();
   for (const item of nodes) {
@@ -355,6 +358,7 @@ function calculateMathNodes(nodes) {
     operands.get(item.parent).push(item);
   }
   const results = new Map();
+  const extrema = new Map();
   function value(item) {
     if (nodeType(item) !== 'math') {
       const label = item.label.trim();
@@ -364,7 +368,17 @@ function calculateMathNodes(nodes) {
     const values = (operands.get(item.id) ?? []).map(value);
     let result = NaN;
     if (values.length && values.every(Number.isFinite)) {
-      result = values.reduce((a, b) => {
+      if (item.operator === 'MIN' || item.operator === 'MAX') {
+        result = item.operator === 'MIN' ? Math.min(...values) : Math.max(...values);
+        extrema.set(item.id, operands.get(item.id).filter((_, index) => values[index] === result).map(child => child.id));
+      } else if (item.operator === 'AVG') {
+        const sum = values.reduce((a, b) => a + b, 0);
+        if (Number.isFinite(sum)) result = sum / values.length;
+        else {
+          const magnitude = Math.max(...values.map(Math.abs));
+          result = (values.reduce((a, b) => a + b / magnitude, 0) / values.length) * magnitude;
+        }
+      } else result = values.reduce((a, b) => {
         switch (item.operator) {
           case '+': return a + b;
           case '*': return a * b;
@@ -377,7 +391,10 @@ function calculateMathNodes(nodes) {
     return result;
   }
   for (const item of nodes) if (nodeType(item) === 'math') value(item);
-  return results;
+  return { results, extrema };
+}
+function formatMathValue(value) {
+  return Number.isFinite(value) ? value.toPrecision(15).replace(/(\.\d*?[1-9])0+(?=e|$)|\.0+(?=e|$)/g, '$1') : 'ERR';
 }
 function nodeType(item) {
   return item.type ?? (item.rich !== undefined ? 'rich' : item.symbol !== undefined ? 'symbol' : 'simple');
@@ -488,10 +505,10 @@ function nodeElement(item, color, mathValue) {
     const result = document.createElement('strong');
     result.className = 'math-result';
     result.textContent = (item.label === item.operator ? '= ' : item.operator + ' = ') +
-      (Number.isFinite(mathValue) ? String(Number(mathValue.toPrecision(15))) : 'ERR');
+      formatMathValue(mathValue);
     element.append(caption, result);
     element.setAttribute('aria-label', displayLabel + ' ' + result.textContent);
-  } else if (type === 'simple') element.textContent = displayLabel;
+  } else if (type === 'simple' || type === 'lookup') element.textContent = displayLabel;
   else {
     const title = document.createElement('span');
     title.className = 'node-title';
@@ -526,16 +543,180 @@ function nodeElement(item, color, mathValue) {
   }
   return element;
 }
+function radialSectors(root, visible, visibleChildren, colorCount) {
+  const weights = new Map();
+  for (let i = visible.length - 1; i >= 0; i--) {
+    const item = visible[i];
+    weights.set(item.id, visibleChildren(item).reduce((sum, child) => sum + weights.get(child.id), 0) || 1);
+  }
+  const turn = 2 * Math.PI;
+  const levels = [[{ item: root, start: -Math.PI / 2 - Math.PI, angle: 0, sweep: turn, color: -1, dx: root.dx, dy: root.dy }]];
+  for (let depth = 0; depth < levels.length; depth++) {
+    const next = [];
+    for (const parent of levels[depth]) {
+      let start = parent.start;
+      for (const [index, item] of visibleChildren(parent.item).entries()) {
+        const sweep = parent.sweep * weights.get(item.id) / weights.get(parent.item.id);
+        next.push({ item, start, sweep, angle: start + sweep / 2,
+          color: depth === 0 ? index % colorCount : parent.color,
+          dx: parent.dx + item.dx, dy: parent.dy + item.dy });
+        start += sweep;
+      }
+    }
+    if (next.length) levels.push(next);
+  }
+  return levels;
+}
+function placeRadial(levels, sizes) {
+  const turn = 2 * Math.PI;
+  let radius = 0;
+  let previousDiameter = 0;
+  return levels.flatMap((level, depth) => {
+    const maxDiameter = Math.max(...level.map(({ item }) => sizes.get(item.id).w));
+    if (depth) radius += (previousDiameter + maxDiameter) / 2 + 48;
+    if (level.length > 1) {
+      for (const [index, entry] of level.entries()) {
+        const next = level[(index + 1) % level.length];
+        const separation = next.angle + (index === level.length - 1 ? turn : 0) - entry.angle;
+        const chord = 2 * Math.sin(separation / 2);
+        radius = Math.max(radius, (maxDiameter + 24) / chord);
+      }
+    }
+    previousDiameter = maxDiameter;
+    return level.map(({ item, angle, color, dx, dy }) => ({
+      item, color, x: radius * Math.cos(angle) + dx, y: radius * Math.sin(angle) + dy,
+      ...sizes.get(item.id)
+    }));
+  });
+}
+function placePackedRadial(levels, sizes) {
+  const gap = 14;
+  const cellSize = Math.max(...[...sizes.values()].map(size => size.w)) + gap;
+  const cells = new Map();
+  const placed = new Map();
+  const cellKey = (x, y) => x + ',' + y;
+
+  function fits(x, y, width) {
+    const column = Math.floor(x / cellSize), row = Math.floor(y / cellSize);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const neighbor of cells.get(cellKey(column + dx, row + dy)) ?? []) {
+          if (Math.hypot(x - neighbor.x, y - neighbor.y) < (width + neighbor.w) / 2 + gap) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  for (const level of levels) {
+    for (const { item, angle, color } of level) {
+      const size = sizes.get(item.id);
+      const parent = placed.get(item.parent);
+      const originX = (parent?.x ?? 0) + item.dx;
+      const originY = (parent?.y ?? 0) + item.dy;
+      let x = originX, y = originY;
+      if (parent) {
+        // Try the preferred outward angle first, then sweep both sides for nearby free space.
+        const step = Math.max(12, size.w / 4);
+        let found = false;
+        const start = (parent.w + size.w) / 2 + gap;
+        for (let distance = start; !found; distance += step) {
+          const samples = Math.min(180, Math.max(24, Math.ceil(2 * Math.PI * distance / step)));
+          for (let i = 0; i < samples; i++) {
+            const offset = Math.ceil(i / 2) * (i % 2 ? 1 : -1);
+            const bearing = angle + offset * 2 * Math.PI / samples;
+            x = originX + distance * Math.cos(bearing);
+            y = originY + distance * Math.sin(bearing);
+            if (fits(x, y, size.w)) {
+              found = true;
+              break;
+            }
+          }
+        }
+      }
+      const entry = { item, color, x, y, ...size };
+      placed.set(item.id, entry);
+      const key = cellKey(Math.floor(x / cellSize), Math.floor(y / cellSize));
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push(entry);
+    }
+  }
+  return [...placed.values()];
+}
+function placePackedBalanced(root, visible, sizes, visibleChildren, colorCount) {
+  const gap = 24;
+  const branchGap = 48;
+  const subtrees = new Map();
+  function grid(items) {
+    if (!items.length) return { width: 0, height: 0, tiles: [] };
+    const columns = Math.ceil(Math.sqrt(items.length));
+    const widths = Array(columns).fill(0);
+    const heights = Array(Math.ceil(items.length / columns)).fill(0);
+    const tiles = items.map((item, index) => {
+      const row = Math.floor(index / columns), column = index % columns;
+      const box = subtrees.get(item.id);
+      widths[column] = Math.max(widths[column], box.width);
+      heights[row] = Math.max(heights[row], box.height);
+      return { item, column, row };
+    });
+    let width = 0, height = 0;
+    const lefts = widths.map(value => { const left = width; width += value + gap; return left; });
+    const tops = heights.map(value => { const top = height; height += value + gap; return top; });
+    return { width: width - gap, height: height - gap, tiles: tiles.map(({ item, row, column }) => ({
+      item, left: lefts[column], center: tops[row] + heights[row] / 2
+    })) };
+  }
+  // Size the child subtrees first so each grid cell has room for its whole branch.
+  for (let index = visible.length - 1; index > 0; index--) {
+    const item = visible[index];
+    const { w, h } = sizes.get(item.id);
+    const childrenGrid = grid(visibleChildren(item));
+    subtrees.set(item.id, {
+      width: w + (childrenGrid.tiles.length ? branchGap + childrenGrid.width : 0),
+      height: Math.max(h, childrenGrid.height),
+      grid: childrenGrid
+    });
+  }
+  const first = visibleChildren(root);
+  const colors = new Map(first.map((item, index) => [item.id, index % colorCount]));
+  const placed = [{ item: root, x: root.dx, y: root.dy, color: -1, ...sizes.get(root.id) }];
+  function placeGrid(group, parent, side) {
+    const left = parent.w / 2 + branchGap;
+    for (const tile of group.tiles) {
+      const { item } = tile;
+      const size = sizes.get(item.id);
+      placed.push({
+        item, side, ...size,
+        color: colors.get(item.id) ?? parent.color,
+        x: parent.x + side * (left + tile.left + size.w / 2) + item.dx,
+        y: parent.y + tile.center - group.height / 2 + item.dy
+      });
+    }
+  }
+  placeGrid(grid(first.filter((_, index) => index % 2 === 0)), placed[0], 1);
+  placeGrid(grid(first.filter((_, index) => index % 2 === 1)), placed[0], -1);
+  for (let index = 1; index < placed.length; index++) {
+    const parent = placed[index];
+    placeGrid(subtrees.get(parent.item.id).grid, parent, parent.side);
+  }
+  return placed;
+}
 function geometry() {
-  const mathResults = map.nodes.some(item => nodeType(item) === 'math') ? calculateMathNodes(map.nodes) : new Map();
+  const { results, extrema } = calculateMathNodes(map.nodes);
   const vertical = map.layout === 'down';
+  const radial = map.layout === 'radial' || map.layout === 'packed-radial';
   const root = map.nodes[0];
   const visible = [root];
-  const visibleChildren = (item) => item.collapsed ? [] : children(item.id);
+  const childLists = new Map();
+  for (const item of map.nodes) {
+    if (!childLists.has(item.parent)) childLists.set(item.parent, []);
+    childLists.get(item.parent).push(item);
+  }
+  const visibleChildren = (item) => item.collapsed ? [] : childLists.get(item.id) ?? [];
   for (const item of visible) visible.push(...visibleChildren(item));
   const elements = visible.map((item) => {
-    const element = nodeElement(item, 0, mathResults.get(item.id));
-    const w = nodeType(item) === 'video' ? 290 : nodeType(item) === 'image' ? 226 : nodeType(item) === 'rich' ? 260 : item.parent === null ? 180 : 156;
+    const element = nodeElement(item, 0, results.get(item.id));
+    const w = nodeType(item) === 'video' ? 290 : nodeType(item) === 'image' ? 226 : nodeType(item) === 'rich' ? 260 : item.parent === null ? (radial ? 144 : 180) : (radial ? 104 : 156);
     element.classList.add('node-measure');
     element.style.width = w + 'px';
     return { item, element, w };
@@ -543,49 +724,70 @@ function geometry() {
   const measure = document.createElement('div');
   measure.append(...elements.map(({ element }) => element));
   document.body.append(measure);
-  const sizes = new Map(elements.map(({ item, element, w }) => [item.id, {
-    w, h: Math.max(48, Math.ceil(element.getBoundingClientRect().height)), mathValue: mathResults.get(item.id)
-  }]));
+  const sizes = new Map(elements.map(({ item, element, w }) => {
+    const h = Math.max(48, Math.ceil(element.getBoundingClientRect().height));
+    const result = { w, h, mathValue: results.get(item.id), mathWinners: extrema.get(item.id) };
+    if (radial) {
+      const diameter = Math.ceil(Math.hypot(w, h));
+      const padding = getComputedStyle(element);
+      result.w = result.h = diameter;
+      result.radialPadding = [
+        (diameter - h) / 2 + parseFloat(padding.paddingTop),
+        (diameter - w) / 2 + parseFloat(padding.paddingRight),
+        (diameter - h) / 2 + parseFloat(padding.paddingBottom),
+        (diameter - w) / 2 + parseFloat(padding.paddingLeft)
+      ].map(px => px + 'px').join(' ');
+    }
+    return [item.id, result];
+  }));
   measure.remove();
-  const horizontalGap = Math.max(...elements.map(({ w }) => w)) + 48;
-  const levelHeights = [];
-  function measureLevels(item, depth) {
-    levelHeights[depth] = Math.max(levelHeights[depth] ?? 0, sizes.get(item.id).h);
-    for (const child of visibleChildren(item)) measureLevels(child, depth + 1);
-  }
-  measureLevels(root, 0);
-  const levelCenters = [0];
-  for (let depth = 1; depth < levelHeights.length; depth++) {
-    levelCenters.push(levelCenters[depth - 1] + (levelHeights[depth - 1] + levelHeights[depth]) / 2 + 55);
-  }
-  const placed = [{ item: root, x: root.dx, y: root.dy, color: -1, ...sizes.get(root.id) }];
-  const spans = new Map();
-  function span(item) {
-    if (!spans.has(item.id)) {
-      const { w, h } = sizes.get(item.id);
-      spans.set(item.id, Math.max((vertical ? w : h) + 24, visibleChildren(item).reduce((sum, child) => sum + span(child), 0)));
+  let placed;
+  if (radial) {
+    const sectors = radialSectors(root, visible, visibleChildren, palettes.length);
+    placed = map.layout === 'packed-radial' ? placePackedRadial(sectors, sizes) : placeRadial(sectors, sizes);
+  } else if (map.layout === 'packed-balanced') {
+    placed = placePackedBalanced(root, visible, sizes, visibleChildren, palettes.length);
+  } else {
+    const horizontalGap = Math.max(...elements.map(({ w }) => w)) + 48;
+    const levelHeights = [];
+    function measureLevels(item, depth) {
+      levelHeights[depth] = Math.max(levelHeights[depth] ?? 0, sizes.get(item.id).h);
+      for (const child of visibleChildren(item)) measureLevels(child, depth + 1);
     }
-    return spans.get(item.id);
-  }
-  function place(item, depth, center, side, color, ox, oy) {
-    const x = ox + item.dx;
-    const y = oy + item.dy;
-    placed.push({ item, x: x + (vertical ? center : side * depth * horizontalGap),
-      y: y + (vertical ? levelCenters[depth] : center), color, ...sizes.get(item.id) });
-    placeGroup(visibleChildren(item), depth + 1, center, side, color, x, y);
-  }
-  const first = visibleChildren(root);
-  function placeGroup(group, depth, center, side, color, ox, oy) {
-    let cursor = center - group.reduce((sum, item) => sum + span(item), 0) / 2;
-    for (const item of group) {
-      const extent = span(item);
-      place(item, depth, cursor + extent / 2, side, color ?? first.indexOf(item) % palettes.length, ox, oy);
-      cursor += extent;
+    measureLevels(root, 0);
+    const levelCenters = [0];
+    for (let depth = 1; depth < levelHeights.length; depth++) {
+      levelCenters.push(levelCenters[depth - 1] + (levelHeights[depth - 1] + levelHeights[depth]) / 2 + 55);
     }
+    placed = [{ item: root, x: root.dx, y: root.dy, color: -1, ...sizes.get(root.id) }];
+    const spans = new Map();
+    function span(item) {
+      if (!spans.has(item.id)) {
+        const { w, h } = sizes.get(item.id);
+        spans.set(item.id, Math.max((vertical ? w : h) + 24, visibleChildren(item).reduce((sum, child) => sum + span(child), 0)));
+      }
+      return spans.get(item.id);
+    }
+    function place(item, depth, center, side, color, ox, oy) {
+      const x = ox + item.dx;
+      const y = oy + item.dy;
+      placed.push({ item, x: x + (vertical ? center : side * depth * horizontalGap),
+        y: y + (vertical ? levelCenters[depth] : center), color, ...sizes.get(item.id) });
+      placeGroup(visibleChildren(item), depth + 1, center, side, color, x, y);
+    }
+    const first = visibleChildren(root);
+    function placeGroup(group, depth, center, side, color, ox, oy) {
+      let cursor = center - group.reduce((sum, item) => sum + span(item), 0) / 2;
+      for (const item of group) {
+        const extent = span(item);
+        place(item, depth, cursor + extent / 2, side, color ?? first.indexOf(item) % palettes.length, ox, oy);
+        cursor += extent;
+      }
+    }
+    const left = map.layout === 'balanced' ? first.filter((_, i) => i % 2) : [];
+    placeGroup(first.filter((item) => !left.includes(item)), 1, 0, 1, null, root.dx, root.dy);
+    placeGroup(left, 1, 0, -1, null, root.dx, root.dy);
   }
-  const left = map.layout === 'balanced' ? first.filter((_, i) => i % 2) : [];
-  placeGroup(first.filter((item) => !left.includes(item)), 1, 0, 1, null, root.dx, root.dy);
-  placeGroup(left, 1, 0, -1, null, root.dx, root.dy);
   let minX = Math.min(...placed.map(({ x, w }) => x - w / 2));
   let minY = Math.min(...placed.map(({ y, h }) => y - h / 2));
   let maxX = Math.max(...placed.map(({ x, w }) => x + w / 2));
@@ -913,16 +1115,22 @@ function render() {
     if (item.parent !== null) {
       const parent = positions.get(item.parent);
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      const d = map.layout === 'down'
+      const d = entry.radialPadding ? `M ${parent.x} ${parent.y} L ${x} ${y}`
+        : map.layout === 'down'
         ? `M ${parent.x} ${parent.y} C ${parent.x} ${(parent.y + y) / 2} ${x} ${(parent.y + y) / 2} ${x} ${y}`
         : `M ${parent.x} ${parent.y} C ${(parent.x + x) / 2} ${parent.y} ${(parent.x + x) / 2} ${y} ${x} ${y}`;
       path.setAttribute('d', d);
       path.setAttribute('fill', 'none');
       path.setAttribute('stroke', border);
       path.setAttribute('stroke-width', '2');
+      if (parent.mathWinners?.includes(id)) path.setAttribute('class', 'math-extremum-link');
       edges.append(path);
     }
     const button = nodeElement(item, color, entry.mathValue);
+    if (entry.radialPadding) {
+      button.classList.add('radial-node');
+      button.style.padding = entry.radialPadding;
+    }
     Object.assign(button.style, {
       left: x - w / 2 + 'px', top: y - h / 2 + 'px',
       width: w + 'px', height: h + 'px'
@@ -1010,6 +1218,10 @@ $('font').onchange = () => setProperty('font', $('font').value);
 $('smaller').onclick = () => setProperty('fontSize', Math.max(minFont, (current().fontSize ?? 14) - 2));
 $('larger').onclick = () => setProperty('fontSize', Math.min(maxFont, (current().fontSize ?? 14) + 2));
 function highlight() {
+  if (!groupMemberPick && positions.has(selected) && nodeHistory[nodeHistoryIndex] !== selected) {
+    nodeHistory = [...nodeHistory.slice(0, nodeHistoryIndex + 1), selected].slice(-500);
+    nodeHistoryIndex = nodeHistory.length - 1;
+  }
   updateNodeRelations();
   for (const action of ['siblingBack', 'siblingForward', 'edit', 'child', 'sibling', 'numberChildren']) {
     const button = document.querySelector('[data-action="' + action + '"]');
@@ -1080,9 +1292,7 @@ function updateNodeRelations() {
     const name=document.createElement('span');name.textContent=related.label;button.append(name);
     if(names.length>1&&source){const origin=document.createElement('small');origin.textContent='From '+source.label;button.append(origin);}
     button.onclick=()=>{
-      const ancestors=[];let parent=related.parent;
-      while(parent!==null) { const ancestor=map.nodes.find(node=>node.id===parent);if(!ancestor)break;ancestors.push(ancestor);parent=ancestor.parent; }
-      if(ancestors.some(node=>node.collapsed))commit(()=>{for(const node of ancestors)delete node.collapsed;});
+      revealNodeAncestors(related);
       select(id);focusNode();
     };
     row.append(checkbox,button);list.append(row);
@@ -1405,7 +1615,71 @@ document.addEventListener('drop', (event) => {
   selectEditorType('file');
   importDocument(window.branch.filePath(file));
 });
-const editorTabs = ['simple', 'rich', 'symbol', 'file', 'video', 'image', 'math', 'links', 'ai'];
+const editorTabs = ['simple', 'rich', 'symbol', 'file', 'video', 'image', 'math', 'lookup', 'links', 'ai'];
+function lookupReferences(documentMap) {
+  return [...new Map([
+    ...(documentMap.lookupReferences ?? []),
+    ...documentMap.nodes.filter(item => item.lookup).map(({ lookup: { file, name } }) => ({ file, name }))
+  ].map(reference => [reference.file, reference])).values()];
+}
+function branchAttachments(documentMap) {
+  return [
+    ...(documentMap.lookupReferences ?? []),
+    ...documentMap.nodes.flatMap(item => [item.fileImport, item.lookup].filter(Boolean))
+  ];
+}
+function findLookupNodes(nodes, key, budget) {
+  const childrenByParent = new Map();
+  for (const item of nodes) {
+    if (!childrenByParent.has(item.parent)) childrenByParent.set(item.parent, []);
+    childrenByParent.get(item.parent).push(item);
+  }
+  const copies = [];
+  function append(item, parent) {
+    if (copies.length >= budget) throw Error('Lookup results would exceed the ' + mapNodeLimit + '-node limit.');
+    const id = crypto.randomUUID();
+    copies.push({ ...item, id, parent, dx: 0, dy: 0 });
+    for (const child of childrenByParent.get(item.id) ?? []) append(child, id);
+  }
+  for (const item of nodes) if (item.label.trim() === key) append(item, null);
+  return copies;
+}
+const lookupReferencesDialog = $('lookup-references-dialog');
+const lookupReferenceStatus = $('lookup-references-status');
+let addingLookupReference = false;
+function showLookupReferences() {
+  const references = lookupReferences(map);
+  $('lookup-references-list').replaceChildren(...references.map(({ name }) => {
+    const row = document.createElement('li');
+    row.textContent = name;
+    return row;
+  }));
+  if (!references.length) lookupReferenceStatus.textContent = 'Add a .branch file to enable Lookup nodes.';
+}
+$('add-lookup-reference').onclick = async () => {
+  if (addingLookupReference) return;
+  addingLookupReference = true;
+  const owner = map;
+  const mapFile = file;
+  $('add-lookup-reference').disabled = $('close-lookup-references').disabled = true;
+  try {
+    const reference = await window.branch.importFile(null, mapFile, true);
+    if (!reference || map !== owner || file !== mapFile) return;
+    const opened = await window.branch.readImportedMap(reference.file, mapFile, true);
+    parse(opened.content);
+    if (map !== owner || file !== mapFile) return;
+    commit(() => (map.lookupReferences ??= []).push({ file: reference.file, name: reference.name }));
+    showLookupReferences();
+    lookupReferenceStatus.textContent = 'Reference added.';
+  } catch (error) {
+    lookupReferenceStatus.textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
+  } finally {
+    addingLookupReference = false;
+    $('add-lookup-reference').disabled = $('close-lookup-references').disabled = false;
+    $('add-lookup-reference').focus();
+  }
+};
+lookupReferencesDialog.oncancel = event => { if (addingLookupReference) event.preventDefault(); };
 let editorTab = 'simple';
 let contentType = 'simple';
 let videoPreparing = false;
@@ -1445,7 +1719,7 @@ async function generateChildren(parent, dialog) {
       context = { root, nodes, connectors, target: parent.id };
     }
     const branches = await window.branch.generateTree(
-      topic, 500 - map.nodes.length + removed.size, context, 'generator', $('ai-depth').value
+      topic, mapNodeLimit - map.nodes.length + removed.size, context, 'generator', $('ai-depth').value
     );
     const generated = [];
     const unavailableImages=[];
@@ -1531,16 +1805,20 @@ function selectEditorType(type) {
   $('editor').classList.toggle('file-editor', type === 'file');
   $('node-name-field').hidden = type === 'ai';
   $('label').disabled = type === 'ai';
-  $('label').required = contentType !== 'math';
+  $('label').required = !['math', 'lookup'].includes(contentType);
   $('ai-topic').required = type === 'ai';
   $('video-url').disabled = type !== 'video';
   updateAIControls();
 }
-for (const [index, type] of editorTabs.entries()) {
+for (const type of editorTabs) {
   const tab = $(type + '-node-tab');
   tab.onclick = () => selectEditorType(type);
   tab.onkeydown = (event) => {
-    const tabs = $('ai-node-tab').hidden ? editorTabs.slice(0, -1) : editorTabs;
+    const tabs = editorTabs.filter(name => {
+      const button = $(name + '-node-tab');
+      return !button.hidden && !button.disabled;
+    });
+    const index = tabs.indexOf(type);
     let next;
     if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
     if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
@@ -1557,7 +1835,7 @@ function edit(kind) {
   const dialog = $('editor');
   const existing = current();
   const parentTargets = kind==='parent' ? [...selectedNodes] : [];
-  if (kind !== 'edit' && map.nodes.length >= 500) return status('This map has reached the 500-node limit.');
+  if (kind !== 'edit' && map.nodes.length >= mapNodeLimit) return status('This map has reached the ' + mapNodeLimit + '-node limit.');
   const editing = kind === 'edit';
   fileDraft = editing ? existing.fileImport : undefined;
   $('file-message').textContent = fileDraft?.name ?? 'Choose a file to import.';
@@ -1581,6 +1859,14 @@ function edit(kind) {
   const initialType = editing
     ? nodeType(existing)
     : nodeTypes.includes(kind) ? kind : 'simple';
+  const references = lookupReferences(map);
+  const lookupFile = $('lookup-file');
+  lookupFile.replaceChildren(...references.map(reference => new Option(reference.name, reference.file)));
+  lookupFile.value = existing.lookup?.file ?? references[0]?.file ?? '';
+  $('lookup-key').value = editing ? existing.lookup?.key ?? '' : '';
+  $('lookup-note').textContent = '';
+  $('lookup-node-tab').disabled = !references.length || kind === 'parent';
+  $('lookup-node-tab').title = !references.length ? 'Add a .branch file in Lookup References (L) first.' : '';
   $('editor-title').textContent = editing ? 'Edit node' : kind==='parent' ? 'Add parent' : kind === 'sibling' ? 'Add sibling' : 'Add child';
   $('symbol-search').value = '';
   filterSymbols();
@@ -1635,8 +1921,9 @@ function edit(kind) {
     }
     const operator = editorType === 'math' ? $('math-operator').value : undefined;
     const name = $('label').value.trim();
-    const label = editing && operator && name === existing.operator ? operator : name || operator;
-    if (!label) { $('label').focus(); return; }
+    const label = editing && operator && name === existing.operator ? operator
+      : name || operator || (editorType === 'lookup' ? $('lookup-key').value.trim() : '');
+    if (!label && editorType !== 'lookup') { $('label').focus(); return; }
     const body = sanitizeRich($('rich-body').innerHTML);
     if (body.length > richLimit) {
       selectEditorType('rich');
@@ -1667,6 +1954,37 @@ function edit(kind) {
     }
     let extraction;
     let branchImport;
+    let lookup;
+    let lookupMatches;
+    if (editorType === 'lookup') {
+      const reference = references.find(item => item.file === lookupFile.value);
+      const key = $('lookup-key').value.trim();
+      if (!reference || !key) {
+        selectEditorType('lookup');
+        $('lookup-note').textContent = 'Choose a reference file and enter a lookup key.';
+        (reference ? $('lookup-key') : lookupFile).focus();
+        return;
+      }
+      lookup = { ...reference, key };
+      const replacing = editing ? descendants(existing.id).size - 1 : 0;
+      const budget = mapNodeLimit - map.nodes.length - (editing ? 0 : 1) + replacing;
+      const form = dialog.querySelector('form');
+      fileExtracting = form.inert = true;
+      $('lookup-note').textContent = 'Looking up matches…';
+      try {
+        const opened = await window.branch.readImportedMap(lookup.file, file, true);
+        const referenceMap = parse(opened.content);
+        lookupMatches = findLookupNodes(referenceMap.nodes, key, budget);
+        const attachments = branchAttachments({ nodes: lookupMatches });
+        if (attachments.length) await window.branch.transferImports(attachments, opened.file, file);
+      } catch (error) {
+        selectEditorType('lookup');
+        $('lookup-note').textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
+        return;
+      } finally {
+        fileExtracting = form.inert = false;
+      }
+    }
     if (editorType === 'file' && (editorTab !== 'links' || !editing || initialType !== 'file' ||
         fileDraft !== existing.fileImport || $('extract-document').checked !== initialExtract)) {
       const extract=kind!=='parent' && $('extract-document').checked;
@@ -1683,13 +2001,13 @@ function edit(kind) {
           if(fileDraft.file.endsWith('.branch')) {
             const opened=await window.branch.readImportedMap(fileDraft.file,file);
             const importedMap=parse(opened.content);
-            if(map.nodes.length+(editing?0:1)-replacing+importedMap.nodes.length-1>500)throw Error('Importing would exceed the 500-node limit.');
+            if(map.nodes.length+(editing?0:1)-replacing+importedMap.nodes.length-1>mapNodeLimit)throw Error('Importing would exceed the ' + mapNodeLimit + '-node limit.');
             if((map.doodles??[]).reduce((sum,stroke)=>sum+stroke.points.length,0)+
               (importedMap.doodles??[]).reduce((sum,stroke)=>sum+stroke.points.length,0)>inkPointLimit)throw Error('Importing would exceed the drawing limit.');
-            await window.branch.transferImports(importedMap.nodes.filter(node=>node.fileImport).map(node=>node.fileImport),opened.file,file);
+            await window.branch.transferImports(branchAttachments(importedMap),opened.file,file);
             branchImport=importedMap;
           } else {
-            extraction=await window.branch.extractImport(fileDraft.file,500-map.nodes.length-(editing?0:1)+replacing, file);
+            extraction=await window.branch.extractImport(fileDraft.file,Math.min(499, mapNodeLimit-map.nodes.length-(editing?0:1)+replacing), file);
           }
           if (extraction && !Array.isArray(extraction.nodes)) throw Error('Invalid extraction result.');
         } catch (error) {
@@ -1710,6 +2028,8 @@ function edit(kind) {
       item.type = editorType;
       if (operator !== undefined) item.operator = operator;
       else delete item.operator;
+      if (lookup) item.lookup = lookup;
+      else delete item.lookup;
       if (imageDraft) item.image = imageDraft;
       if (video) item.video = video;
       if (fileDraft) item.fileImport = fileDraft;
@@ -1717,7 +2037,7 @@ function edit(kind) {
       if (editorType === 'symbol' || symbolChanged) Object.assign(item, { symbol, symbolColor });
     };
     dialog.close();
-    if (!editing || label !== existing.label || editorType !== initialType || operator !== existing.operator || bodyChanged || symbolChanged || imageDraft !== existing.image || video !== existing.video || fileDraft !== existing.fileImport || sourcesChanged) {
+    if (!editing || lookupMatches || label !== existing.label || editorType !== initialType || operator !== existing.operator || bodyChanged || symbolChanged || imageDraft !== existing.image || video !== existing.video || fileDraft !== existing.fileImport || sourcesChanged) {
       commit(() => {
         let importedRoot;
         if (editing) {
@@ -1756,6 +2076,15 @@ function edit(kind) {
             map.nodes.push(item);
           }
           importedRoot=item;
+        }
+        if (lookupMatches) {
+          const removed = descendants(importedRoot.id);
+          removed.delete(importedRoot.id);
+          removeNodes(removed);
+          delete importedRoot.collapsed;
+          pending = null;
+          connectorSource = null;
+          map.nodes.push(...lookupMatches.map(item => item.parent === null ? { ...item, parent: importedRoot.id } : item));
         }
         if(branchImport) {
           const removed=descendants(importedRoot.id);
@@ -1802,6 +2131,10 @@ function edit(kind) {
         }
       });
       if(branchImport)fit();
+      if (lookupMatches) {
+        const count = lookupMatches.filter(item => item.parent === null).length;
+        status(count ? count + (count === 1 ? ' matching node added.' : ' matching nodes added.') : 'No matching nodes found.');
+      }
     }
     reveal();
   };
@@ -1850,7 +2183,7 @@ function pasteTree(payload) {
     copied = parse(JSON.stringify({version:1,layout:map.layout,
       nodes:[node(virtual,null,'Clipboard'), ...payload.nodes.map(item => ({
         ...item, parent: item.parent === null ? virtual : item.parent
-      }))],connectors:payload.connectors}), 501);
+      }))],connectors:payload.connectors}), mapNodeLimit + 1);
     copied.nodes = copied.nodes.slice(1).map(item => ({...item,parent:item.parent===virtual?null:item.parent}));
     if (copied.nodes.filter(item=>item.parent===null).length!==roots.length) throw Error('Invalid roots.');
   } else {
@@ -1880,7 +2213,7 @@ function pasteTree(payload) {
     });
     status('Subtree moved.');
   } else {
-    if (map.nodes.length + copied.nodes.length > 500) return status('Pasting would exceed the 500-node limit.');
+    if (map.nodes.length + copied.nodes.length > mapNodeLimit) return status('Pasting would exceed the ' + mapNodeLimit + '-node limit.');
     const ids = new Map(copied.nodes.map(item => [item.id, crypto.randomUUID()]));
     const nodes = copied.nodes.map(item => ({...item, id: ids.get(item.id),
       parent: item.parent === null ? destination : ids.get(item.parent)}));
@@ -1917,7 +2250,7 @@ document.addEventListener('paste', async (event) => {
         try {
           const pasteVersion=documentVersion;
           const pasteDestination=selected;
-          const references=(payload.nodes??[]).filter(node=>node.fileImport).map(node=>node.fileImport);
+          const references=branchAttachments({ nodes: payload.nodes ?? [] });
           if(references.length) await window.branch.transferImports(references,payload.originMap ?? null,file);
           if(pasteVersion!==documentVersion||pasteDestination!==selected) {
             status('The destination changed while copying attachments. Paste again to continue.');
@@ -2274,6 +2607,11 @@ function openGroups() {
   groupsDialog.showModal();
 }
 function act(action) {
+  if (action === 'lookupReferences') {
+    lookupReferenceStatus.textContent = '';
+    showLookupReferences();
+    return lookupReferencesDialog.showModal();
+  }
   if (action === 'groups') return openGroups();
   if (action === 'mark') return openMarkDialog();
   if (action === 'numberChildren') return openChildNumbering();
@@ -2363,6 +2701,45 @@ function act(action) {
   }
 
 }
+function revealNodeAncestors(item) {
+  const ancestors = [];
+  for (let parent = item.parent; parent !== null;) {
+    const ancestor = map.nodes.find(node => node.id === parent);
+    if (ancestor.collapsed) ancestors.push(ancestor);
+    parent = ancestor.parent;
+  }
+  if (ancestors.length) commit(() => {
+    for (const ancestor of ancestors) delete ancestor.collapsed;
+  });
+}
+function navigateHierarchy(action) {
+  const item = current();
+  if (action === 'goParent') {
+    if (item.parent !== null) select(item.parent);
+  } else if (action === 'goFirstChild') {
+    const child = children(item.id)[0];
+    if (child) {
+      revealNodeAncestors(child);
+      select(child.id);
+    }
+  } else if (item.parent !== null) {
+    const siblings = children(item.parent);
+    const step = action === 'goNextSibling' ? 1 : -1;
+    const sibling = siblings[siblings.findIndex(node => node.id === item.id) + step];
+    if (sibling) select(sibling.id);
+  }
+}
+function navigateNodeHistory(step) {
+  for (let index = nodeHistoryIndex + step; index >= 0 && index < nodeHistory.length; index += step) {
+    const id = nodeHistory[index];
+    const item = map.nodes.find(node => node.id === id);
+    if (!item || id === selected) continue;
+    revealNodeAncestors(item);
+    nodeHistoryIndex = index;
+    select(id);
+    return;
+  }
+}
 function navigate(key, move) {
   const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   const [dx, dy] = directions[key];
@@ -2396,8 +2773,11 @@ function navigate(key, move) {
   }
   if (nearest) select(nearest);
 }
-function parse(content, maxNodes = 500) {
+function parse(content, maxNodes = mapNodeLimit) {
   const data = JSON.parse(content);
+  const validLookupReference = reference => reference &&
+    typeof reference.name === 'string' && reference.name.trim() && reference.name.length <= 255 &&
+    typeof reference.file === 'string' && /^[a-f0-9-]+\.branch$/.test(reference.file);
   const validVideo = (video) => video && typeof video.url === 'string' && Boolean(parseVideo(video.url)) &&
     (video.thumbnail === undefined || (typeof video.thumbnail === 'string' && video.thumbnail.length <= 200023 &&
       /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(video.thumbnail)));
@@ -2422,6 +2802,8 @@ function parse(content, maxNodes = 500) {
     (nodeType(item) !== 'image' || item.image !== undefined) &&
     (item.type === undefined || nodeTypes.includes(item.type)) &&
     (item.type === 'math' ? mathOperators.includes(item.operator) : item.operator === undefined) &&
+    (item.type === 'lookup' ? validLookupReference(item.lookup) && typeof item.lookup.key === 'string' &&
+      item.lookup.key.trim() && item.lookup.key.length <= 120 : item.lookup === undefined) &&
     (nodeType(item) !== 'symbol' || item.symbol !== undefined) &&
     (item.symbol === undefined || (typeof item.symbol === 'string' && Object.hasOwn(symbols, item.symbol))) &&
     (item.symbolColor === undefined || (item.symbol !== undefined && typeof item.symbolColor === 'string' && Object.hasOwn(symbolColors, item.symbolColor))) &&
@@ -2431,8 +2813,8 @@ function parse(content, maxNodes = 500) {
       !data.nodes.length || data.nodes.length > maxNodes || !data.nodes.every(validNode) || data.nodes[0].parent !== null) {
     throw new Error('This file is not a supported Branch map.');
   }
-  const nodes = data.nodes.map(({ id, parent, label, dx, dy, tag, font, fontSize, rich, collapsed, symbol, symbolColor, type, aiTopic, aiMode, image, video, sources, fileImport, childNumbering, operator }) => ({
-    id, parent, label, dx, dy, tag, font, fontSize, type, aiTopic, aiMode, image, video, sources, fileImport, symbol, symbolColor, childNumbering, operator, collapsed: collapsed || undefined, rich: rich === undefined ? undefined : sanitizeRich(rich)
+  const nodes = data.nodes.map(({ id, parent, label, dx, dy, tag, font, fontSize, rich, collapsed, symbol, symbolColor, type, aiTopic, aiMode, image, video, sources, fileImport, childNumbering, operator, lookup }) => ({
+    id, parent, label, dx, dy, tag, font, fontSize, type, aiTopic, aiMode, image, video, sources, fileImport, symbol, symbolColor, childNumbering, operator, lookup, collapsed: collapsed || undefined, rich: rich === undefined ? undefined : sanitizeRich(rich)
   }));
   if (nodes.some(({ rich }) => rich?.length > richLimit)) throw new Error('A rich-text node exceeds the size limit.');
   const byId = new Map(nodes.map((item) => [item.id, item]));
@@ -2447,6 +2829,13 @@ function parse(content, maxNodes = 500) {
     if (cursor !== nodes[0]) throw new Error('The map contains a disconnected branch or a loop.');
   }
   const result = { layout: data.layout, nodes };
+  if (data.lookupReferences !== undefined) {
+    if (!Array.isArray(data.lookupReferences) || !data.lookupReferences.every(validLookupReference) ||
+        new Set(data.lookupReferences.map(reference => reference.file)).size !== data.lookupReferences.length) {
+      throw Error('Invalid lookup references.');
+    }
+    result.lookupReferences = data.lookupReferences.map(({ file, name }) => ({ file, name }));
+  }
   if (data.marks !== undefined) {
     if (!Array.isArray(data.marks) || data.marks.length > 500 ||
         !data.marks.every(mark => mark && Array.isArray(mark.ids) && mark.ids.length &&
@@ -2519,7 +2908,8 @@ function updateNavigationButtons() {
 function captureNavigation() {
   rememberView(false);
   return {map:structuredClone(map),file,clean,selected,selection:[...selectedNodes],
-    anchor:selectionAnchor,undo:structuredClone(undo),redo:structuredClone(redo)};
+    anchor:selectionAnchor,undo:structuredClone(undo),redo:structuredClone(redo),
+    nodeHistory: [...nodeHistory], nodeHistoryIndex};
 }
 function replace(next, nextFile, keepNavigation = false) {
   if (!keepNavigation) { navigationStack.length = 0; forwardNavigationStack.length = 0; }
@@ -2533,6 +2923,8 @@ function replace(next, nextFile, keepNavigation = false) {
   file = nextFile;
   clean = JSON.stringify(map);
   selected = map.nodes[0].id;
+  nodeHistory = [];
+  nodeHistoryIndex = -1;
   selectedNodes = new Set([selected]);
   selectionAnchor = selected;
   pending = null;
@@ -2585,6 +2977,8 @@ async function navigateLinkedMap(direction) {
     selected=next.selected;
     selectedNodes=new Set(next.selection);
     selectionAnchor=next.anchor;
+    nodeHistory = next.nodeHistory;
+    nodeHistoryIndex = next.nodeHistoryIndex;
     undo=next.undo; redo=next.redo;
     render();
     status(direction==='back'?'Returned to previous map.':'Opened next map.');
@@ -3078,7 +3472,7 @@ document.addEventListener('keydown', (event) => {
     cancelFocusAnimation();
     zoomTarget = undefined;
   }
-  if ($('recents-dialog').open || $('query-dialog').open || $('about').open || zoomDialog.open || $('settings').open || $('editor').open || $('connector-editor').open || $('numbering-dialog').open || markDialog.open || groupsDialog.open || event.isComposing) return;
+  if (document.querySelector('dialog[open]') || event.isComposing) return;
   if (groupMemberPick) {
     if (event.key === 'Enter' || event.key === 'Escape') {
       event.preventDefault();
@@ -3132,6 +3526,16 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.target.matches('input, select, textarea, [contenteditable]')) return;
+  const hierarchyAction = ['goParent', 'goFirstChild', 'goNextSibling', 'goPreviousSibling'].find(is);
+  const historyAction = ['nodeBack', 'nodeForward'].find(is);
+  if (hierarchyAction || historyAction) {
+    event.preventDefault();
+    if (!busy) {
+      if (hierarchyAction) navigateHierarchy(hierarchyAction);
+      else navigateNodeHistory(historyAction === 'nodeBack' ? -1 : 1);
+    }
+    return;
+  }
   if (event.target.matches('button:not(.node)') &&
       ['Enter', ' '].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) return;
   if (is('zoomTo')) {
@@ -3152,7 +3556,7 @@ document.addEventListener('keydown', (event) => {
     if (next) select(next.id, true, true);
     return;
   }
-  const action = ['child', 'parent', 'sibling', 'rich', 'edit', 'delete', 'splice', 'copy', 'cut', 'connect', 'collapse', 'numberChildren', 'mark', 'groups', 'symbol', 'doodle', 'level1', 'level2', 'level3', 'focus', 'siblingBack', 'siblingForward', 'aiQuery', 'relations'].find(is);
+  const action = ['child', 'parent', 'sibling', 'rich', 'edit', 'delete', 'splice', 'copy', 'cut', 'connect', 'collapse', 'numberChildren', 'mark', 'groups', 'lookupReferences', 'symbol', 'doodle', 'level1', 'level2', 'level3', 'focus', 'siblingBack', 'siblingForward', 'aiQuery', 'relations'].find(is);
   if (action) {
     event.preventDefault();
     if (!event.repeat) act(action);
